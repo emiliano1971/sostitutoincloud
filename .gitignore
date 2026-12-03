@@ -66,3 +66,4 @@ frontend/playwright-report/
 
 # Cache incrementale di `tsc --build` (npm run typecheck)
 *.tsbuildinfo
+/docs/import/Storico Paesi esteri_01011990_01122026114234.CSV

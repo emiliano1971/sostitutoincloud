@@ -42,6 +42,9 @@ import java.util.UUID;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
+import static it.gavia.sostitutoincloud.util.ImportoUtils.euro;
+import static it.gavia.sostitutoincloud.util.ImportoUtils.testoCreditoSaldo;
+
 /**
  * Eliminazione FISICA di una fattura PM insieme alla ricevuta owner della stessa prenotazione,
  * oppure di una ricevuta senza fattura. Nessun annullamento: è consentita solo sull'ultimo
@@ -792,15 +795,13 @@ public class DocumentEliminazioneService {
         BigDecimal nuovoTotale = nz(f24.getTotalAmount()).subtract(ritenuta);
         int righeResidue = (f24.getWithholdingsCount() != null ? f24.getWithholdingsCount() : 0) - 1;
         BigDecimal credito = nz(f24.getImportoCredito());
-        StringBuilder msg = new StringBuilder("La ritenuta di € ").append(ritenuta)
+        StringBuilder msg = new StringBuilder("La ritenuta di ").append(euro(ritenuta))
                 .append(" è nell'F24 ").append(f24.getPeriod())
                 .append(" (ready): il totale dell'F24 verrà aggiornato automaticamente");
         if (righeResidue <= 0 || nuovoTotale.signum() <= 0) {
             msg.append("; l'F24 resterà a zero");
         }
-        if (credito.signum() > 0 && credito.compareTo(nuovoTotale.max(BigDecimal.ZERO)) > 0) {
-            msg.append("; i crediti compensati (€ ").append(credito).append(") verranno rilasciati");
-        }
+        msg.append(testoCreditoSaldo(credito, nuovoTotale.max(BigDecimal.ZERO)));
         return Avviso.builder().codice("F24_AGGIORNATO").messaggio(msg.toString())
                 .f24Id(f24.getId()).f24Anno(f24.getPeriodoAnno()).f24Mese(f24.getPeriodoMese())
                 .build();
@@ -870,7 +871,7 @@ public class DocumentEliminazioneService {
                             + " Ritenuta: riga registro id=" + riga.getId()
                             + ", proprietario id=" + riga.getFkOwnerId()
                             + ", periodo " + String.format("%02d", riga.getPeriodoMese()) + "/" + riga.getPeriodoAnno()
-                            + ", importo € " + nz(riga.getRitenutaAmount())
+                            + ", importo " + euro(riga.getRitenutaAmount())
                             + (piano.f24 != null ? ", F24 id=" + piano.f24.getId() + " ricalcolato" : ", nessun F24")
                             + (piano.settlement != null ? ", tolta dal rendiconto id=" + piano.settlement.getId() : "")
                             + ".");

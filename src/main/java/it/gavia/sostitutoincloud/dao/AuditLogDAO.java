@@ -49,6 +49,15 @@ public class AuditLogDAO {
         return jdbcTemplate.query(sql, auditLogRowMapper, tenantId, entityId);
     }
 
+    /** Eventi di un'azione su una singola entità del tenant, dal più vecchio (es. sdi.genera di un documento). */
+    public List<AuditLog> findByEntityAndAction(Integer tenantId, String entityType, Integer entityId, String action) {
+        log.debug("AuditLogDAO.findByEntityAndAction() - tenantId={}, entity={}#{}, action={}",
+                tenantId, entityType, entityId, action);
+        String sql = SELECT_ALL + " WHERE fk_tenant_id = ? AND entity_type = ? AND entity_id = ? AND action = ? "
+                + "ORDER BY created_at, id";
+        return jdbcTemplate.query(sql, auditLogRowMapper, tenantId, entityType, entityId, action);
+    }
+
     public List<AuditLog> findByTenantIdOrderByCreatedAtDesc(Integer tenantId, Integer limit) {
         log.debug("AuditLogDAO.findByTenantIdOrderByCreatedAtDesc() - tenantId={}, limit={}", tenantId, limit);
         String sql = SELECT_ALL + " WHERE fk_tenant_id = ? ORDER BY created_at DESC LIMIT ?";

@@ -77,8 +77,9 @@ const BOOKING_FIELDS: FieldDef[] = [
   { key: 'CLIENTE_COGNOME',label: 'Cliente cognome' },
   { key: 'EMAIL',          label: 'Email ospite' },
   { key: 'TELEFONO',       label: 'Telefono ospite' },
-  // Paese di provenienza dell'ospite (es. Italia, Francia): usato se il file ospiti non ha la nazione
-  { key: 'PAESE',          label: 'Nazione ospite' },
+  // Paese di provenienza dell'ospite (es. Italia, Francia): usato se il file ospiti non ha la nazionalità
+  { key: 'PAESE',          label: 'Paese ospite (se manca la nazionalità)' },
+  { key: 'CITTA',          label: 'Città ospite' },
   // CF ospite: usato se il file ospiti non lo fornisce
   { key: 'CF',             label: 'Codice fiscale ospite' },
 ];
@@ -92,7 +93,11 @@ const GUEST_FIELDS: FieldDef[] = [
   { key: 'COMUNE_NASCITA', label: 'Comune di nascita' },
   { key: 'DOCUMENTO',      label: 'Documento' },
   { key: 'NUM_DOCUMENTO',  label: 'Numero documento' },
-  { key: 'NAZIONE',        label: 'Nazione' },
+  // Nazionalità = paese della fattura; Nazione (paese di nascita) è solo informativa
+  { key: 'NAZIONE',        label: 'Nazionalità (cittadinanza)' },
+  { key: 'NAZIONE_NASCITA',label: 'Nazione (paese di nascita)' },
+  { key: 'TIPO_ALLOGGIATO',label: 'Tipo ospite (capo famiglia/gruppo)' },
+  { key: 'CITTA',          label: 'Città' },
   { key: 'CODICE_FISCALE', label: 'Codice Fiscale' },
   { key: 'INDIRIZZO',      label: 'Indirizzo' },
   { key: 'TELEFONO',       label: 'Telefono' },
@@ -294,6 +299,16 @@ const ImportBookings = () => {
     if (f === 'EST') return '999999999';
     return row.guestCountry;
   };
+
+  // ISO del paese estero che verrà salvato: con "Estero" forzato resta quello risolto se non è IT
+  const paeseEsteroEffettivo = (row: ImportPreviewRow) =>
+    row.guestPaeseIso && row.guestPaeseIso !== 'IT' && forzature[row.rowNumber] !== 'IT' ? row.guestPaeseIso : undefined;
+
+  // Paese di nascita diverso dalla cittadinanza: solo informativo, nessun blocco
+  const natoAltrove = (row: ImportPreviewRow) =>
+    !!row.guestPaeseNascitaNome && (row.guestPaeseNascitaIso
+      ? row.guestPaeseNascitaIso !== row.guestPaeseIso
+      : row.guestPaeseNascitaNome !== row.guestPaeseNome);
 
   // CF che verrà sostituito alla conferma per effetto della forzatura
   const cfDaRicalcolare = (row: ImportPreviewRow) => {
@@ -712,7 +727,7 @@ const ImportBookings = () => {
                     <TableHead>Canale</TableHead>
                     <TableHead>Check-in</TableHead>
                     <TableHead>Importo</TableHead>
-                    <TableHead className="text-xs text-muted-foreground font-normal">Italiano</TableHead>
+                    <TableHead className="text-xs text-muted-foreground font-normal">Paese</TableHead>
                     <TableHead>Stato import</TableHead>
                     <TableHead>Warnings</TableHead>
                   </TableRow>
@@ -735,7 +750,14 @@ const ImportBookings = () => {
                           : row.externalBookingId}
                       </TableCell>
                       <TableCell className="text-xs text-muted-foreground">{row.rowNumber}</TableCell>
-                      <TableCell className="text-sm font-medium">{row.guestName}</TableCell>
+                      <TableCell className="text-sm">
+                        <span className="font-medium">{row.guestName}</span>
+                        {row.numeroOspitiFile != null && row.numeroOspitiFile > 1 && (
+                          <p className={`text-xs ${row.criterioDestinatario?.includes('ripiego') ? 'text-warning' : 'text-muted-foreground'}`}>
+                            Destinatario: {row.criterioDestinatario} ({row.numeroOspitiFile} ospiti)
+                          </p>
+                        )}
+                      </TableCell>
                       <TableCell className="text-xs font-mono">
                         {cfDaRicalcolare(row)
                           ? <span className="text-muted-foreground font-sans italic">
@@ -755,10 +777,13 @@ const ImportBookings = () => {
                         {isItaliano(getCountryEffettivo(row))
                           ? <span className="text-sm">Sì 🇮🇹</span>
                           : isEstero(getCountryEffettivo(row))
-                          ? <span className="text-sm">No 🌍</span>
+                          ? <span className="text-sm">No 🌍{paeseEsteroEffettivo(row) ? ` ${paeseEsteroEffettivo(row)}` : ''}</span>
                           : <span className="text-xs text-muted-foreground">?</span>}
                         {forzature[row.rowNumber] && (
                           <Badge variant="outline" className="text-xs ml-1">forzato</Badge>
+                        )}
+                        {natoAltrove(row) && (
+                          <p className="text-xs text-muted-foreground">nato in {row.guestPaeseNascitaNome}</p>
                         )}
                       </TableCell>
                       <TableCell>{statusBadge(row.status, row.errorMessage ?? undefined)}</TableCell>

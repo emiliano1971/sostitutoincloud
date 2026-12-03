@@ -27,6 +27,16 @@ public class BookingImportPreviewRowDTO {
     private String guestDocType;
     private String guestDocNumber;
     private String guestCountry;
+    // Paesi risolti sulla lookup nazione: cittadinanza (fattura) e nascita (informativo)
+    private String guestPaeseIso;
+    private String guestPaeseNome;
+    private String guestPaeseNascitaIso;
+    private String guestPaeseNascitaNome;
+    private String guestCitta;
+    // Ospite destinatario scelto tra quelli del file ospiti e criterio usato
+    private String ospiteDestinatario;
+    private String criterioDestinatario;
+    private Integer numeroOspitiFile;
     private String propertyCode;
     private String propertyName;
     private Integer fkPropertyId;   // id immobile risolto (per dialog contratto inline in preview)

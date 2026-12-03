@@ -37,7 +37,7 @@ public class BookingDAO {
             "SELECT b.id, b.fk_tenant_id, b.fk_property_id, b.fk_owner_id, b.fk_canale_ota_id, b.fk_regime_fiscale_id, b.fk_booking_origine_id, " +
             "b.external_booking_id, b.guest_name, b.guest_tax_code, " +
             "b.guest_birth_date, b.guest_sesso, b.guest_birth_place, b.guest_birth_belfiore, " +
-            "b.guest_doc_type, b.guest_doc_number, b.guest_country, b.guest_address, b.guest_phone, b.guest_email, " +
+            "b.guest_doc_type, b.guest_doc_number, b.guest_country, b.guest_paese_iso, b.guest_paese_nascita_iso, b.guest_citta, b.guest_address, b.guest_phone, b.guest_email, " +
             "b.checkin_date, b.checkout_date, " +
             "b.nights, b.guests, b.gross_amount, b.ota_commission_amount, b.cleaning_amount, " +
             "b.pm_fee_amount, b.owner_net_amount, b.withholding_amount, b.aliquota_ritenuta, b.tourist_tax_amount, " +
@@ -146,8 +146,9 @@ public class BookingDAO {
                 "gross_amount, ota_commission_amount, cleaning_amount, pm_fee_amount, " +
                 "owner_net_amount, withholding_amount, aliquota_ritenuta, tourist_tax_amount, " +
                 "tourist_tax_included_in_gross, tourist_tax_collection, " +
-                "fk_stato_prenotazione_id, payment_status, settlement_status" +
-                ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
+                "fk_stato_prenotazione_id, payment_status, settlement_status, guest_paese_iso, " +
+                "guest_paese_nascita_iso, guest_citta" +
+                ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
         KeyHolder keyHolder = new GeneratedKeyHolder();
         jdbcTemplate.update(con -> {
             PreparedStatement ps = con.prepareStatement(sql, new String[]{"id"});
@@ -186,6 +187,9 @@ public class BookingDAO {
             ps.setObject(33, booking.getFkStatoPrenotazioneId());
             ps.setObject(34, booking.getPaymentStatus(), Types.OTHER);
             ps.setObject(35, booking.getSettlementStatus(), Types.OTHER);
+            ps.setObject(36, booking.getGuestPaeseIso());
+            ps.setObject(37, booking.getGuestPaeseNascitaIso());
+            ps.setObject(38, booking.getGuestCitta());
             return ps;
         }, keyHolder);
         Integer id = keyHolder.getKey().intValue();
@@ -276,18 +280,32 @@ public class BookingDAO {
         log.info("BookingDAO.updateStato() - bookingId={} stato={}", bookingId, fkStatoPrenotazioneId);
     }
 
+    /**
+     * Prenotazioni del tenant senza paese ISO e con un indizio di ospite estero (nazione valorizzata
+     * o CF fittizio EST): la classificazione esatta la fa il service con le regole dell'SDI.
+     */
+    public List<Booking> findSenzaPaeseIso(Integer tenantId) {
+        String sql = SELECT_ALL + " WHERE b.fk_tenant_id = ? AND b.guest_paese_iso IS NULL "
+                + "AND (NULLIF(btrim(b.guest_country), '') IS NOT NULL OR b.guest_tax_code LIKE 'EST%') "
+                + "ORDER BY b.checkin_date DESC, b.id DESC";
+        List<Booking> result = jdbcTemplate.query(sql, bookingRowMapper, tenantId);
+        log.debug("BookingDAO.findSenzaPaeseIso() - tenantId={} trovate={}", tenantId, result.size());
+        return result;
+    }
+
     /** Aggiorna i dati anagrafici dell'ospite. Restituisce il numero di righe modificate (0 se tenant non combacia). */
     public int updateGuestAnagrafica(Integer bookingId, Integer tenantId, Booking g) {
         String sql = "UPDATE booking SET guest_name = ?, guest_tax_code = ?, guest_birth_date = ?, " +
                 "guest_sesso = ?, guest_birth_place = ?, guest_birth_belfiore = ?, " +
-                "guest_doc_type = ?, guest_doc_number = ?, guest_country = ?, " +
-                "guest_address = ?, guest_phone = ?, guest_email = ?, updated_at = NOW() " +
+                "guest_doc_type = ?, guest_doc_number = ?, guest_country = ?, guest_paese_iso = ?, " +
+                "guest_address = ?, guest_phone = ?, guest_email = ?, guest_citta = ?, updated_at = NOW() " +
                 "WHERE id = ? AND fk_tenant_id = ?";
+        // guest_paese_nascita_iso non è tra le colonne: arriva solo dall'import e resta invariato.
         int updated = jdbcTemplate.update(sql,
                 g.getGuestName(), g.getGuestTaxCode(), g.getGuestBirthDate(),
                 g.getGuestSesso(), g.getGuestBirthPlace(), g.getGuestBirthBelfiore(),
-                g.getGuestDocType(), g.getGuestDocNumber(), g.getGuestCountry(),
-                g.getGuestAddress(), g.getGuestPhone(), g.getGuestEmail(),
+                g.getGuestDocType(), g.getGuestDocNumber(), g.getGuestCountry(), g.getGuestPaeseIso(),
+                g.getGuestAddress(), g.getGuestPhone(), g.getGuestEmail(), g.getGuestCitta(),
                 bookingId, tenantId);
         log.info("BookingDAO.updateGuestAnagrafica() - bookingId={} tenantId={} updated={}", bookingId, tenantId, updated);
         return updated;

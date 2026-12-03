@@ -9,6 +9,17 @@ export interface ImportPreviewRow {
   guestTaxCode?: string;
   /** Codice nazione dal file ospiti (100000100 = Italia, 999999999 = straniero generico). */
   guestCountry?: string;
+  /** Paese della fattura (cittadinanza) risolto sulla lookup nazione; assente se non risolto. */
+  guestPaeseIso?: string;
+  guestPaeseNome?: string;
+  /** Paese di nascita, solo informativo. */
+  guestPaeseNascitaIso?: string;
+  guestPaeseNascitaNome?: string;
+  guestCitta?: string;
+  /** Ospite destinatario scelto tra quelli del file ospiti e criterio usato. */
+  ospiteDestinatario?: string;
+  criterioDestinatario?: string;
+  numeroOspitiFile?: number;
   propertyCode: string;
   propertyName?: string;
   fkPropertyId?: number;

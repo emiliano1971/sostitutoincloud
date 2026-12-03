@@ -27,12 +27,14 @@ import it.gavia.sostitutoincloud.dto.booking.BookingUpdateSplitDTO;
 import it.gavia.sostitutoincloud.dto.booking.BookingVoceExtraDTO;
 import it.gavia.sostitutoincloud.dto.booking.ContrattoCalcoloResult;
 import it.gavia.sostitutoincloud.dto.booking.GuestUpdateDTO;
+import it.gavia.sostitutoincloud.dto.booking.PaeseMancanteDTO;
 import it.gavia.sostitutoincloud.dto.booking.SplitEconomicoDTO;
 import it.gavia.sostitutoincloud.dto.fiscal.RigaNdcDTO;
 import it.gavia.sostitutoincloud.dto.document.FiscalDocumentSummaryDTO;
 import it.gavia.sostitutoincloud.model.Booking;
 import it.gavia.sostitutoincloud.model.BookingSplitEconomico;
 import it.gavia.sostitutoincloud.model.CanaleOta;
+import it.gavia.sostitutoincloud.model.Nazione;
 import it.gavia.sostitutoincloud.model.F24Record;
 import it.gavia.sostitutoincloud.model.FiscalDocument;
 import it.gavia.sostitutoincloud.model.OwnerProfile;
@@ -43,6 +45,7 @@ import it.gavia.sostitutoincloud.model.StatoPrenotazione;
 import it.gavia.sostitutoincloud.model.Tenant;
 import it.gavia.sostitutoincloud.model.TipoDocumento;
 import it.gavia.sostitutoincloud.util.EmailUtils;
+import it.gavia.sostitutoincloud.util.CittaUtils;
 import it.gavia.sostitutoincloud.util.NazioneUtils;
 import it.gavia.sostitutoincloud.util.SecurityUtils;
 import it.gavia.sostitutoincloud.util.TenantAddressUtils;
@@ -103,6 +106,7 @@ public class BookingService {
     private final PropertyContractRuleDAO contractRuleDAO;
     private final FiscalDocumentRigaNdcDAO rigaNdcDAO;
     private final F24RecordDAO f24RecordDAO;
+    private final NazioneService nazioneService;
 
     public BookingService(BookingDAO bookingDAO,
                           PropertyDAO propertyDAO,
@@ -125,7 +129,8 @@ public class BookingService {
                           TenantSettingsService tenantSettingsService,
                           PropertyContractRuleDAO contractRuleDAO,
                           FiscalDocumentRigaNdcDAO rigaNdcDAO,
-                          F24RecordDAO f24RecordDAO) {
+                          F24RecordDAO f24RecordDAO,
+                          NazioneService nazioneService) {
         this.bookingDAO = bookingDAO;
         this.propertyDAO = propertyDAO;
         this.ownerProfileDAO = ownerProfileDAO;
@@ -148,6 +153,7 @@ public class BookingService {
         this.contractRuleDAO = contractRuleDAO;
         this.rigaNdcDAO = rigaNdcDAO;
         this.f24RecordDAO = f24RecordDAO;
+        this.nazioneService = nazioneService;
     }
 
     /**
@@ -329,6 +335,90 @@ public class BookingService {
         log.info("BookingService.aggiornaStato() - bookingId={} → statoId={}", bookingId, statoId);
     }
 
+    /**
+     * Paese ISO dell'ospite validato sulla lookup nazione (null/vuoto = nessun paese). Con nazione
+     * italiana diventa IT; con nazione estera un IT residuo viene tolto (passaggio a "Straniero").
+     *
+     * @throws IllegalArgumentException codice non presente tra le nazioni attive (400)
+     */
+    private String paeseIso(String richiesto, String guestCountry) {
+        String iso = nazioneService.normalizzaIso(richiesto);
+        boolean nazionePresente = guestCountry != null && !guestCountry.isBlank();
+        if (nazionePresente && !NazioneUtils.isNazioneEstera(guestCountry)) return "IT";
+        if (nazionePresente && "IT".equals(iso)) return null;
+        return iso;
+    }
+
+    /** guest_country dell'Italia e dello straniero generico (stessa codifica dell'import). */
+    static final String NAZIONE_ITALIA = "100000100";
+    static final String NAZIONE_ESTERO_GENERICO = "999999999";
+
+    /**
+     * guest_country allineato al paese ISO già validato da paeseIso(), come fa l'import: regola
+     * unica per updateBookingGuest() e createManuale(). Il paese di nascita non c'entra.
+     * <ul>
+     *   <li>ISO IT → 100000100; ISO estero → codice_9 della nazione (CA → 100000509);</li>
+     *   <li>senza ISO, nazione attiva senza ISO (Kosovo, Sark, anche dal nome) → il suo codice_9;</li>
+     *   <li>ISO rimosso con ospite estero → 999999999 (straniero generico);</li>
+     *   <li>altrimenti invariato (nessuna nazione, valori storici senza ISO).</li>
+     * </ul>
+     *
+     * @param isoRimosso la richiesta toglie il paese: "" esplicito, o ISO presente prima e ora assente
+     */
+    private String allineaNazione(String iso, String guestCountry, boolean isoRimosso) {
+        if (iso != null) {
+            if ("IT".equals(iso)) return NAZIONE_ITALIA;
+            String codice9 = nazioneService.codice9DaIso(iso);
+            return codice9 != null ? codice9 : guestCountry;
+        }
+        if (!NazioneUtils.isNazioneEstera(guestCountry)) return guestCountry;
+        Optional<Nazione> senzaIso = nazioneService.risolvi(guestCountry).filter(n -> n.getIso2() == null);
+        if (senzaIso.isPresent()) return senzaIso.get().getCodice9();
+        return isoRimosso ? NAZIONE_ESTERO_GENERICO : guestCountry;
+    }
+
+    /**
+     * Ospite estero senza paese ISO, con le regole di SdiXmlService.classificaCessionario: estero
+     * se la nazione non è italiana o il CF è il fittizio EST. Per lui l'invio SDI è bloccato.
+     */
+    private static boolean stranieroSenzaPaese(Booking b) {
+        if (b.getGuestPaeseIso() != null && !b.getGuestPaeseIso().isBlank()) return false;
+        String cf = b.getGuestTaxCode();
+        return NazioneUtils.isNazioneEstera(b.getGuestCountry())
+                || (cf != null && cf.trim().toUpperCase().startsWith("EST"));
+    }
+
+    /**
+     * Elenco "Stranieri senza paese": prenotazioni con ospite estero e senza paese ISO, con il
+     * paese suggerito dal vecchio campo guest_country (codice a 9 cifre, nome o ISO) se riconosce
+     * una nazione attiva estera con codice ISO. Sola lettura: il suggerimento si applica riga per
+     * riga con PATCH /api/bookings/{id}/guest.
+     */
+    public List<PaeseMancanteDTO> findStranieriSenzaPaese(Integer tenantId) {
+        List<PaeseMancanteDTO> result = bookingDAO.findSenzaPaeseIso(tenantId).stream()
+                .filter(BookingService::stranieroSenzaPaese)
+                .map(b -> {
+                    Nazione n = nazioneService.risolvi(b.getGuestCountry())
+                            .filter(x -> x.getIso2() != null && !"IT".equals(x.getIso2()))
+                            .orElse(null);
+                    return PaeseMancanteDTO.builder()
+                            .bookingId(b.getId())
+                            .externalBookingId(b.getExternalBookingId())
+                            .guestName(b.getGuestName())
+                            .checkinDate(b.getCheckinDate())
+                            .guestCountry(b.getGuestCountry())
+                            .suggerimentoIso(n != null ? n.getIso2() : null)
+                            .suggerimentoNome(n != null ? n.getNomeIt() : null)
+                            .origineSuggerimento(n != null
+                                    ? "dal vecchio campo nazione (" + b.getGuestCountry().trim() + ")" : null)
+                            .build();
+                })
+                .toList();
+        log.info("BookingService.findStranieriSenzaPaese() - tenantId={} righe={} conSuggerimento={}",
+                tenantId, result.size(), result.stream().filter(r -> r.getSuggerimentoIso() != null).count());
+        return result;
+    }
+
     /** Aggiorna l'anagrafica ospite di un booking e ricalcola lo stato. */
     public Optional<BookingDetailDTO> updateBookingGuest(Integer tenantId, Integer bookingId, GuestUpdateDTO dto) {
         Booking existing = bookingDAO.findById(bookingId)
@@ -350,7 +440,17 @@ public class BookingService {
         String guestDocType = merge(dto.getGuestDocType(), existing.getGuestDocType());
         String guestDocNumber = merge(dto.getGuestDocNumber(), existing.getGuestDocNumber());
         String guestCountry = merge(dto.getGuestCountry(), existing.getGuestCountry());
+        // Paese ISO: null = invariato, "" = rimosso; validato sulla lookup nazione (400 se ignoto)
+        String guestPaeseIso = paeseIso(dto.getGuestPaeseIso() == null
+                ? existing.getGuestPaeseIso() : dto.getGuestPaeseIso(), guestCountry);
+        // guest_country allineato al paese (anche un PATCH che non tocca il paese riallinea)
+        boolean isoRimosso = guestPaeseIso == null && (dto.getGuestPaeseIso() != null
+                || (existing.getGuestPaeseIso() != null && !existing.getGuestPaeseIso().isBlank()));
+        guestCountry = allineaNazione(guestPaeseIso, guestCountry, isoRimosso);
         String guestAddress = merge(dto.getGuestAddress(), existing.getGuestAddress());
+        // Città: come l'email, null = invariata; "" o un valore senza lettere la rimuove.
+        String guestCitta = dto.getGuestCitta() == null
+                ? existing.getGuestCitta() : CittaUtils.normalizza(dto.getGuestCitta());
         String guestPhone = merge(dto.getGuestPhone(), existing.getGuestPhone());
         // Email: a differenza degli altri campi una stringa vuota la rimuove (null = invariata).
         String guestEmail = dto.getGuestEmail() == null
@@ -398,9 +498,11 @@ public class BookingService {
                 .guestDocType(guestDocType)
                 .guestDocNumber(guestDocNumber)
                 .guestCountry(guestCountry)
+                .guestPaeseIso(guestPaeseIso)
                 .guestAddress(guestAddress)
                 .guestPhone(guestPhone)
                 .guestEmail(guestEmail)
+                .guestCitta(guestCitta)
                 .build();
 
         log.info("BookingService.updateBookingGuest() - id={} merge completato", bookingId);
@@ -690,9 +792,15 @@ public class BookingService {
                     dto.getGuestSesso().trim(), dto.getGuestBirthPlace().trim()).orElse(null);
         }
 
+        // Paese ISO validato prima di generare un eventuale CF fittizio (400 se ignoto)
+        String guestPaeseIso = paeseIso(dto.getGuestPaeseIso(), dto.getGuestCountry());
+        // guest_country allineato al paese, stessa regola di updateBookingGuest()
+        String guestCountry = allineaNazione(guestPaeseIso, emptyToNull(dto.getGuestCountry()),
+                dto.getGuestPaeseIso() != null && dto.getGuestPaeseIso().isBlank());
+
         // Ospite straniero (opzione "Straniero" del form) senza CF: si genera il codice
         // fittizio EST+anno+progressivo, come fa l'import alla conferma.
-        if ((cf == null || cf.isBlank()) && NazioneUtils.isNazioneEstera(dto.getGuestCountry())) {
+        if ((cf == null || cf.isBlank()) && NazioneUtils.isNazioneEstera(guestCountry)) {
             cf = codiceFiscaleService.generaCfEstero(tenantId, LocalDate.now().getYear());
             log.info("BookingService.createManuale() - CF fittizio generato: {}", cf);
         }
@@ -776,7 +884,8 @@ public class BookingService {
                 .guestBirthPlace(emptyToNull(dto.getGuestBirthPlace()))
                 .guestDocType(emptyToNull(dto.getGuestDocType()))
                 .guestDocNumber(emptyToNull(dto.getGuestDocNumber()))
-                .guestCountry(emptyToNull(dto.getGuestCountry()))
+                .guestCountry(guestCountry)
+                .guestPaeseIso(guestPaeseIso)
                 .guestAddress(emptyToNull(dto.getGuestAddress()))
                 .guestPhone(emptyToNull(dto.getGuestPhone()))
                 .guestEmail(EmailUtils.normalizza(dto.getGuestEmail()))
@@ -1430,6 +1539,8 @@ public class BookingService {
                 .grossAmount(b.getGrossAmount())
                 .ownerNetAmount(b.getOwnerNetAmount())
                 .guestCountry(b.getGuestCountry())
+                .guestPaeseIso(b.getGuestPaeseIso())
+                .paeseMancante(stranieroSenzaPaese(b))
                 .bolloAddebitato(Boolean.TRUE.equals(b.getBolloAddebitato()))
                 .touristTaxIncludedInGross(b.getTouristTaxIncludedInGross())
                 .touristTaxAmount(b.getTouristTaxAmount())
@@ -1667,6 +1778,9 @@ public class BookingService {
                 .guestDocType(b.getGuestDocType())
                 .guestDocNumber(b.getGuestDocNumber())
                 .guestCountry(b.getGuestCountry())
+                .guestPaeseIso(b.getGuestPaeseIso())
+                .guestPaeseNascitaIso(b.getGuestPaeseNascitaIso())
+                .guestCitta(b.getGuestCitta())
                 .guestAddress(b.getGuestAddress())
                 .guestPhone(b.getGuestPhone())
                 .guestEmail(b.getGuestEmail())
@@ -1808,6 +1922,9 @@ public class BookingService {
                 .guestDocType(origine.getGuestDocType())
                 .guestDocNumber(origine.getGuestDocNumber())
                 .guestCountry(origine.getGuestCountry())
+                .guestPaeseIso(origine.getGuestPaeseIso())
+                .guestPaeseNascitaIso(origine.getGuestPaeseNascitaIso())
+                .guestCitta(origine.getGuestCitta())
                 .guestAddress(origine.getGuestAddress())
                 .guestPhone(origine.getGuestPhone())
                 .guestEmail(origine.getGuestEmail())

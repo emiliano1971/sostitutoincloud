@@ -22,9 +22,11 @@ import it.gavia.sostitutoincloud.dto.importing.ImportColumnMappingDTO;
 import it.gavia.sostitutoincloud.dto.importing.ImportUploadResponseDTO;
 import it.gavia.sostitutoincloud.model.Booking;
 import it.gavia.sostitutoincloud.model.CanaleOta;
+import it.gavia.sostitutoincloud.model.Nazione;
 import it.gavia.sostitutoincloud.model.OwnerProfile;
 import it.gavia.sostitutoincloud.model.Property;
 import it.gavia.sostitutoincloud.model.StatoPrenotazione;
+import it.gavia.sostitutoincloud.util.CittaUtils;
 import it.gavia.sostitutoincloud.util.EmailUtils;
 import it.gavia.sostitutoincloud.util.ExcelCellUtils;
 import it.gavia.sostitutoincloud.util.NazioneUtils;
@@ -48,15 +50,18 @@ import java.io.Reader;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.nio.charset.StandardCharsets;
+import java.text.Normalizer;
 import java.time.LocalDate;
 import java.time.Year;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -79,6 +84,7 @@ public class BookingImportService {
     private final CodiceFiscaleService codiceFiscaleService;
     private final BookingService bookingService;
     private final TouristTaxService touristTaxService;
+    private final NazioneService nazioneService;
 
     public BookingImportService(BookingDAO bookingDAO,
                                 PropertyDAO propertyDAO,
@@ -91,7 +97,8 @@ public class BookingImportService {
                                 ContrattoCalcolatoreService contrattoCalcolatore,
                                 CodiceFiscaleService codiceFiscaleService,
                                 BookingService bookingService,
-                                TouristTaxService touristTaxService) {
+                                TouristTaxService touristTaxService,
+                                NazioneService nazioneService) {
         this.bookingDAO = bookingDAO;
         this.propertyDAO = propertyDAO;
         this.ownerProfileDAO = ownerProfileDAO;
@@ -104,6 +111,7 @@ public class BookingImportService {
         this.codiceFiscaleService = codiceFiscaleService;
         this.bookingService = bookingService;
         this.touristTaxService = touristTaxService;
+        this.nazioneService = nazioneService;
     }
 
     // ── campi di sistema import V2 ─────────────────────────────────────────
@@ -177,6 +185,10 @@ public class BookingImportService {
             Map.entry("country", "PAESE"),
             Map.entry("nazionalita", "PAESE"),
             Map.entry("nazionalità", "PAESE"),
+            // Città dell'ospite (Sede dello straniero nell'XML): usata se il file ospiti non la dà.
+            Map.entry("città", "CITTA"),
+            Map.entry("citta", "CITTA"),
+            Map.entry("city", "CITTA"),
             // CF ospite: usato solo se il file ospiti non lo fornisce. normalize() non toglie
             // i punti, quindi "c.f." e "cod. fiscale" servono come chiavi esatte.
             Map.entry("codice fiscale", "CF"),
@@ -222,6 +234,9 @@ public class BookingImportService {
             // normalize() non toglie gli accenti: serve anche la variante senza.
             Map.entry("città di nascita", "COMUNE_NASCITA"),
             Map.entry("citta di nascita", "COMUNE_NASCITA"),
+            // Esatte: senza, il match parziale le aggancerebbe a "località" → CITTA.
+            Map.entry("località di nascita", "COMUNE_NASCITA"),
+            Map.entry("localita di nascita", "COMUNE_NASCITA"),
             Map.entry("documento", "DOCUMENTO"),
             // Match esatto per le varianti del numero documento: senza, il match parziale
             // le aggancerebbe a "documento" → DOCUMENTO (colonna sbagliata).
@@ -229,11 +244,28 @@ public class BookingImportService {
             Map.entry("numero documento", "NUM_DOCUMENTO"),
             Map.entry("n. documento", "NUM_DOCUMENTO"),
             Map.entry("nr documento", "NUM_DOCUMENTO"),
-            Map.entry("nazione", "NAZIONE"),
-            // Nazionalità: usata se il file non ha la colonna "Nazione" (a parità, vince la colonna
-            // che viene prima nel file — negli export AvaiBook "Nazione" precede "Nazionalità").
+            // Paese di nascita (colonna "Nazione" degli export AvaiBook): solo informativo, non
+            // incide su guest_country, paese della fattura, blocco SDI e CF.
+            Map.entry("nazione", "NAZIONE_NASCITA"),
+            Map.entry("nazione di nascita", "NAZIONE_NASCITA"),
+            Map.entry("stato di nascita", "NAZIONE_NASCITA"),
+            Map.entry("paese di nascita", "NAZIONE_NASCITA"),
+            // Cittadinanza: fonte di guest_country e del paese della fattura (NAZIONE).
             Map.entry("nazionalità", "NAZIONE"),
             Map.entry("nazionalita", "NAZIONE"),
+            Map.entry("cittadinanza", "NAZIONE"),
+            // Tipo alloggiato (Alloggiati Web): serve a scegliere l'ospite destinatario
+            Map.entry("tipo alloggiato", "TIPO_ALLOGGIATO"),
+            Map.entry("tipo di ospite", "TIPO_ALLOGGIATO"),
+            Map.entry("tipo ospite", "TIPO_ALLOGGIATO"),
+            // Città dell'ospite. NON "comune": negli export AvaiBook è il comune di nascita.
+            Map.entry("città", "CITTA"),
+            Map.entry("citta", "CITTA"),
+            Map.entry("city", "CITTA"),
+            Map.entry("città di residenza", "CITTA"),
+            Map.entry("citta di residenza", "CITTA"),
+            Map.entry("località", "CITTA"),
+            Map.entry("localita", "CITTA"),
             Map.entry("codice fiscale", "CODICE_FISCALE"),
             Map.entry("codicefiscale", "CODICE_FISCALE"),
             Map.entry("codice_fiscale", "CODICE_FISCALE"),
@@ -429,6 +461,7 @@ public class BookingImportService {
                 // prima dell'insert ogni prenotazione ne riceve uno distinto.
                 String cfOspite = row.getGuestTaxCode();
                 String guestCountry = row.getGuestCountry();
+                String guestPaeseIso = row.getGuestPaeseIso();
 
                 // Nazione forzata in anteprima: sostituisce quella del file e invalida il CF
                 // dell'altro tipo. Le righe in cache non vengono modificate.
@@ -436,6 +469,7 @@ public class BookingImportService {
                 if (FORZA_ITALIANO.equals(forzatura)) {
                     forzateIt++;
                     guestCountry = NAZIONE_ITALIA;
+                    guestPaeseIso = "IT";
                     if (!blank(cfOspite) && cfOspite.startsWith("EST")) {
                         cfOspite = null;
                     }
@@ -451,7 +485,12 @@ public class BookingImportService {
                             row.getExternalBookingId(), cfOspite);
                 } else if (FORZA_ESTERO.equals(forzatura)) {
                     forzateEst++;
-                    guestCountry = NAZIONE_ESTERO_GENERICO;
+                    // Il paese estero risolto in anteprima resta; se era italiano o assente si passa
+                    // allo straniero generico senza paese ISO (invio SDI bloccato finché non si indica).
+                    if (guestPaeseIso == null || "IT".equals(guestPaeseIso)) {
+                        guestPaeseIso = null;
+                        if (!NazioneUtils.isNazioneEstera(guestCountry)) guestCountry = NAZIONE_ESTERO_GENERICO;
+                    }
                     // CF italiano (16 caratteri, non EST) azzerato: si genera il CF fittizio estero
                     if (!blank(cfOspite) && !cfOspite.startsWith("EST") && cfOspite.trim().length() == 16) {
                         cfOspite = null;
@@ -494,6 +533,10 @@ public class BookingImportService {
                         .guestDocType(row.getGuestDocType())
                         .guestDocNumber(row.getGuestDocNumber())
                         .guestCountry(guestCountry)
+                        .guestPaeseIso(guestPaeseIso)
+                        // Paese di nascita: solo informativo, nessun effetto su fattura, SDI e CF
+                        .guestPaeseNascitaIso(row.getGuestPaeseNascitaIso())
+                        .guestCitta(CittaUtils.normalizza(row.getGuestCitta()))
                         .guestAddress(row.getGuestAddress())
                         .guestPhone(row.getGuestPhone())
                         .guestEmail(EmailUtils.normalizza(row.getGuestEmail()))
@@ -668,9 +711,17 @@ public class BookingImportService {
             previewWarnings.add("Attenzione: la colonna 'Comune di nascita' non è mappata. "
                     + "Il CF non potrà essere calcolato automaticamente per gli ospiti senza CF nel file.");
         }
+        // Paese di nascita mappato ma cittadinanza no: il paese della fattura non viene dal file
+        // ospiti ("Nazione" è il paese di nascita), ma dal "Paese viaggiatore" se c'è.
+        if (fileOspitiPresente && guestMapping != null && guestMapping.containsKey("NAZIONE_NASCITA")
+                && !guestMapping.containsKey("NAZIONE")) {
+            previewWarnings.add("Attenzione: la colonna 'Nazionalità' (cittadinanza) non è mappata. "
+                    + "Il paese della fattura verrà dal paese del file prenotazioni, se presente.");
+        }
 
-        // merge ospiti per BOOKING_ID
-        Map<String, GuestData> guestByBookingId = new LinkedHashMap<>();
+        // merge ospiti per BOOKING_ID: tutti gli ospiti, nell'ordine del file. Il destinatario
+        // della fattura si sceglie riga per riga in parseRowV2 (scegliDestinatario).
+        Map<String, List<GuestData>> guestByBookingId = new LinkedHashMap<>();
         if (guestSessionId != null && !guestSessionId.isBlank()
                 && mapping.getGuestMapping() != null && !mapping.getGuestMapping().isEmpty()) {
             byte[] guestBytes = importSessionCache.getRawFile(guestSessionId);
@@ -682,7 +733,7 @@ public class BookingImportService {
                     String bookingId = mapVal(gRow, gMap, "BOOKING_ID");
                     // blank() e non isBlank(): con BOOKING_ID non mappato mapVal() ora dà null.
                     if (blank(bookingId)) continue;
-                    guestByBookingId.put(bookingId, GuestData.builder()
+                    guestByBookingId.computeIfAbsent(bookingId, k -> new ArrayList<>()).add(GuestData.builder()
                             .firstName(mapVal(gRow, gMap, "NOME"))
                             .lastName(mapVal(gRow, gMap, "COGNOME"))
                             .birthDate(mapVal(gRow, gMap, "DATA_NASCITA"))
@@ -693,6 +744,9 @@ public class BookingImportService {
                             .docType(mapVal(gRow, gMap, "DOCUMENTO"))
                             .docNumber(mapVal(gRow, gMap, "NUM_DOCUMENTO"))
                             .country(mapVal(gRow, gMap, "NAZIONE"))
+                            .nazioneNascita(mapVal(gRow, gMap, "NAZIONE_NASCITA"))
+                            .tipoAlloggiato(mapVal(gRow, gMap, "TIPO_ALLOGGIATO"))
+                            .citta(mapVal(gRow, gMap, "CITTA"))
                             .codiceFiscale(mapVal(gRow, gMap, "CODICE_FISCALE"))
                             .indirizzo(mapVal(gRow, gMap, "INDIRIZZO"))
                             .telefono(mapVal(gRow, gMap, "TELEFONO"))
@@ -766,7 +820,7 @@ public class BookingImportService {
     }
 
     private BookingImportPreviewRowDTO parseRowV2(Map<String, String> row, int rowNum, Integer tenantId,
-            Map<String, String> bMap, Map<String, GuestData> guestByBookingId) {
+            Map<String, String> bMap, Map<String, List<GuestData>> guestByBookingId) {
         String externalId = mapVal(row, bMap, "BOOKING_ID");
         String origine    = mapVal(row, bMap, "ORIGINE");
         String struttura  = mapVal(row, bMap, "STRUTTURA");
@@ -801,8 +855,12 @@ public class BookingImportService {
             int nights = (int) Math.max(0, ChronoUnit.DAYS.between(checkin, checkout));
             BigDecimal commissione = parseAmountOr(mapVal(row, bMap, "COMMISSIONE"), null);
 
-            // dati ospite dal merge (se presenti), altrimenti CLIENTE_NOME/COGNOME dal file prenotazioni
-            GuestData guest = guestByBookingId.get(externalId);
+            // Ospite destinatario tra quelli del file ospiti per questa prenotazione: nome uguale
+            // al Cliente, altrimenti capo famiglia/gruppo, altrimenti il primo (ripiego, con avviso).
+            // Senza file ospiti restano CLIENTE_NOME/COGNOME del file prenotazioni.
+            SceltaDestinatario scelta = scegliDestinatario(
+                    guestByBookingId.get(externalId), mapVal(row, bMap, "CLIENTE_NOME"));
+            GuestData guest = scelta != null ? scelta.ospite() : null;
             String firstName = guest != null && !blank(guest.getFirstName()) ? guest.getFirstName() : mapVal(row, bMap, "CLIENTE_NOME");
             String lastName  = guest != null && !blank(guest.getLastName())  ? guest.getLastName()  : mapVal(row, bMap, "CLIENTE_COGNOME");
             String guestName = (orEmpty(firstName) + " " + orEmpty(lastName)).trim();
@@ -881,6 +939,10 @@ public class BookingImportService {
             }
             if (blank(numDocumento))  warnings.add("Documento identificativo mancante");
             if (nomeMancante)         warnings.add("Nome ospite mancante");
+            if (scelta != null && scelta.ripiego()) {
+                warnings.add("Ospite destinatario scelto per ripiego (primo del file su "
+                        + scelta.numeroOspiti() + "): nessun nome uguale al cliente né capo famiglia o capo gruppo");
+            }
 
             // Calcolo automatico del CF solo se il file non lo fornisce e l'anagrafica è completa.
             if (cfOspite == null && !blank(firstName) && !blank(lastName) && !blank(dataNascita)
@@ -898,14 +960,36 @@ public class BookingImportService {
                 }
             }
 
-            // Nazione: quella del file ospiti (codice a 9 cifre) ha la precedenza; se manca si usa
-            // il paese del file prenotazioni (nome in chiaro), ridotto a Italia / estero generico.
-            String guestCountry = guest != null && !blank(guest.getCountry()) ? guest.getCountry() : null;
-            String paeseFile = nullSeBlank(mapVal(row, bMap, "PAESE"));
-            if (guestCountry == null && paeseFile != null) {
-                guestCountry = NazioneUtils.isNazioneEstera(paeseFile) ? NAZIONE_ESTERO_GENERICO : NAZIONE_ITALIA;
+            // Cittadinanza (paese della fattura): quella del file ospiti (codice a 9 cifre, nome o
+            // ISO) ha la precedenza; se manca si usa il paese del file prenotazioni ("Paese
+            // viaggiatore"). Risolta sulla lookup nazione: guest_country = codice_9 della nazione
+            // attiva, guest_paese_iso = il suo ISO. Uno stato storico o un valore non riconosciuto
+            // lascia il paese ISO vuoto, con avviso: per uno straniero l'invio SDI resta bloccato.
+            String cittadinanzaFile = guest != null ? valorePaese(guest.getCountry()) : null;
+            String paeseFile = valorePaese(mapVal(row, bMap, "PAESE"));
+            String guestCountry = null;
+            PaeseRisolto cittadinanza = null;
+            if (cittadinanzaFile != null) {
+                cittadinanza = risolviPaeseFile(cittadinanzaFile, "Cittadinanza", true);
+                guestCountry = cittadinanza.attiva() ? cittadinanza.codice9() : cittadinanzaFile;
+            } else if (paeseFile != null) {
+                cittadinanza = risolviPaeseFile(paeseFile, "Paese del file prenotazioni", true);
+                guestCountry = cittadinanza.attiva() ? cittadinanza.codice9()
+                        : NazioneUtils.isNazioneEstera(paeseFile) ? NAZIONE_ESTERO_GENERICO : NAZIONE_ITALIA;
                 log.debug("BookingImportService - nazione da file prenotazioni: {} → {}", paeseFile, guestCountry);
             }
+            if (cittadinanza != null && cittadinanza.avviso() != null) warnings.add(cittadinanza.avviso());
+            String guestPaeseIso = cittadinanza != null ? cittadinanza.iso() : null;
+
+            // Paese di nascita: solo informativo (non tocca guest_country, fattura, SDI né CF).
+            String nascitaFile = guest != null ? valorePaese(guest.getNazioneNascita()) : null;
+            PaeseRisolto nascita = nascitaFile != null
+                    ? risolviPaeseFile(nascitaFile, "Paese di nascita", false) : null;
+            if (nascita != null && nascita.avviso() != null) warnings.add(nascita.avviso());
+
+            // Città: quella dell'ospite scelto, altrimenti quella del file prenotazioni.
+            String guestCitta = CittaUtils.normalizza(guest != null ? guest.getCitta() : null);
+            if (guestCitta == null) guestCitta = CittaUtils.normalizza(mapVal(row, bMap, "CITTA"));
 
             // Ospite straniero senza CF: il codice fittizio (EST+anno+progressivo) NON si genera
             // qui. Il progressivo dipende dalle righe realmente presenti a DB e in preview nulla
@@ -938,6 +1022,9 @@ public class BookingImportService {
                     .guestDocType(guest != null ? guest.getDocType() : null)
                     .guestDocNumber(guest != null ? guest.getDocNumber() : null)
                     .guestCountry(guestCountry)
+                    .guestPaeseIso(guestPaeseIso)
+                    .guestPaeseNascitaIso(nascita != null ? nascita.iso() : null)
+                    .guestCitta(guestCitta)
                     .guestAddress(indirizzo)
                     .guestPhone(telefono)
                     .guestEmail(email)
@@ -969,6 +1056,14 @@ public class BookingImportService {
                     .guestDocType(guest != null ? guest.getDocType() : null)
                     .guestDocNumber(numDocumento)
                     .guestCountry(guestCountry)
+                    .guestPaeseIso(guestPaeseIso)
+                    .guestPaeseNome(cittadinanza != null ? cittadinanza.nome() : null)
+                    .guestPaeseNascitaIso(nascita != null ? nascita.iso() : null)
+                    .guestPaeseNascitaNome(nascita != null ? nascita.nome() : null)
+                    .guestCitta(guestCitta)
+                    .ospiteDestinatario(scelta != null ? nomeCompleto(scelta.ospite()) : null)
+                    .criterioDestinatario(scelta != null ? scelta.criterio() : null)
+                    .numeroOspitiFile(scelta != null ? scelta.numeroOspiti() : null)
                     .propertyCode(struttura)
                     .propertyName(m.propertyName())
                     .fkPropertyId(m.propertyId())
@@ -1031,6 +1126,115 @@ public class BookingImportService {
             if (!name.isBlank()) return name;
         }
         return row.getGuestName();
+    }
+
+    // ── ospite destinatario e paesi ─────────────────────────────────────────────────
+
+    static final String CRITERIO_UNICO = "unico ospite del file";
+    static final String CRITERIO_CLIENTE = "nome uguale al cliente";
+    static final String CRITERIO_CAPO_FAMIGLIA = "capo famiglia";
+    static final String CRITERIO_CAPO_GRUPPO = "capo gruppo";
+    static final String CRITERIO_PRIMO = "primo ospite del file (ripiego)";
+
+    /** Ospite scelto come destinatario, con il criterio usato; ripiego = primo del file. */
+    record SceltaDestinatario(GuestData ospite, String criterio, boolean ripiego, int numeroOspiti) {}
+
+    /**
+     * Ospite destinatario della fattura tra quelli del file ospiti della stessa prenotazione:
+     * <ol>
+     *   <li>nome e cognome uguali al "Cliente" del file prenotazioni (senza maiuscole, accenti e
+     *       punteggiatura, in qualsiasi ordine);</li>
+     *   <li>tipo alloggiato capo famiglia o capo gruppo (anche i codici Alloggiati 17 e 18);</li>
+     *   <li>il primo ospite del file (ripiego).</li>
+     * </ol>
+     * Con un solo ospite è lui, senza ripiego. null se la prenotazione non ha ospiti nel file.
+     */
+    static SceltaDestinatario scegliDestinatario(List<GuestData> ospiti, String cliente) {
+        if (ospiti == null || ospiti.isEmpty()) return null;
+        int n = ospiti.size();
+        if (n == 1) return new SceltaDestinatario(ospiti.get(0), CRITERIO_UNICO, false, 1);
+        String chiaveCliente = chiaveNome(cliente);
+        if (chiaveCliente != null) {
+            for (GuestData g : ospiti) {
+                if (chiaveCliente.equals(chiaveNome(nomeCompleto(g)))) {
+                    return new SceltaDestinatario(g, CRITERIO_CLIENTE, false, n);
+                }
+            }
+        }
+        for (GuestData g : ospiti) {
+            String capo = tipoCapo(g.getTipoAlloggiato());
+            if (capo != null) return new SceltaDestinatario(g, capo, false, n);
+        }
+        return new SceltaDestinatario(ospiti.get(0), CRITERIO_PRIMO, true, n);
+    }
+
+    /** "Nome Cognome" dell'ospite del file (vuoto se mancano entrambi). */
+    static String nomeCompleto(GuestData g) {
+        if (g == null) return null;
+        String nome = g.getFirstName() != null ? g.getFirstName().trim() : "";
+        String cognome = g.getLastName() != null ? g.getLastName().trim() : "";
+        return (nome + " " + cognome).trim();
+    }
+
+    /** Testo senza accenti, in minuscolo, con sole lettere e cifre separate da spazi singoli. */
+    private static String senzaAccenti(String s) {
+        return Normalizer.normalize(s, Normalizer.Form.NFD)
+                .replaceAll("\\p{M}", "")
+                .toLowerCase(Locale.ROOT)
+                .replaceAll("[^\\p{L}\\p{Nd}]+", " ")
+                .trim();
+    }
+
+    /** Chiave di confronto di un nome: parole normalizzate e ordinate. null se vuoto. */
+    static String chiaveNome(String nome) {
+        if (nome == null) return null;
+        String v = senzaAccenti(nome);
+        if (v.isEmpty()) return null;
+        return Arrays.stream(v.split(" ")).sorted().collect(Collectors.joining(" "));
+    }
+
+    /** Criterio "capo famiglia"/"capo gruppo" dal tipo alloggiato, null per gli altri tipi. */
+    static String tipoCapo(String tipo) {
+        if (tipo == null || tipo.isBlank()) return null;
+        String v = senzaAccenti(tipo);
+        if (v.equals("17") || v.contains("capo famiglia") || v.contains("capofamiglia")) return CRITERIO_CAPO_FAMIGLIA;
+        if (v.equals("18") || v.contains("capo gruppo") || v.contains("capogruppo")) return CRITERIO_CAPO_GRUPPO;
+        return null;
+    }
+
+    /**
+     * Paese del file risolto sulla lookup nazione.
+     *
+     * @param iso     ISO alpha-2 della nazione attiva (IT per l'Italia), null se storico,
+     *                non riconosciuto o senza ISO (Kosovo, Sark)
+     * @param codice9 codice a 9 cifre della nazione attiva, null altrimenti
+     * @param attiva  trovata tra le nazioni attive
+     */
+    record PaeseRisolto(String iso, String nome, String codice9, boolean attiva, String avviso) {}
+
+    /**
+     * Risolve un paese del file (codice a 9 cifre, ISO, nome italiano o inglese, alias). Gli
+     * stati storici non si usano: paese NULL e avviso. Un valore non riconosciuto dà avviso.
+     *
+     * @param perFattura true per la cittadinanza: avvisa anche dei paesi senza codice ISO,
+     *                   per i quali la fattura non potrà essere inviata allo SDI
+     */
+    private PaeseRisolto risolviPaeseFile(String valore, String etichetta, boolean perFattura) {
+        String v = valore.trim();
+        Optional<Nazione> trovata = nazioneService.risolviAncheStorici(v);
+        if (trovata.isEmpty()) {
+            return new PaeseRisolto(null, null, null, false,
+                    etichetta + ": valore non riconosciuto ('" + v + "'), paese non assegnato");
+        }
+        Nazione n = trovata.get();
+        if (!Boolean.TRUE.equals(n.getAttivo())) {
+            return new PaeseRisolto(null, n.getNomeIt(), null, false,
+                    etichetta + ": " + n.getNomeIt() + " è uno stato storico, paese non assegnato");
+        }
+        String avviso = perFattura && n.getIso2() == null
+                ? etichetta + ": " + n.getNomeIt() + " senza codice ISO, la fattura non potrà essere inviata allo SDI"
+                : null;
+        return new PaeseRisolto(n.getIso2(), n.getNomeIt(), n.getCodice9(), true, avviso);
     }
 
     // ── lettura tabellare CSV / XLSX / XLS ──────────────────────────────────────────
@@ -1203,14 +1407,25 @@ public class BookingImportService {
         for (String col : fileColumns) {
             String norm = normalize(col);
             String field = expectedHeaders.get(norm);
+            // Dal secondo tentativo in poi il confronto ignora gli accenti: gli export usano
+            // anche l'accento acuto al posto del grave ("Cittá ospite", "Nazionalitá").
+            String normSenzaAccenti = senzaDiacritici(norm);
+            if (field == null) {
+                for (Map.Entry<String, String> e : expectedHeaders.entrySet()) {
+                    if (senzaDiacritici(e.getKey()).equals(normSenzaAccenti)) {
+                        field = e.getValue();
+                        break;
+                    }
+                }
+            }
             if (field == null) {
                 // match parziale: l'header atteso è contenuto nel nome colonna (o viceversa).
                 // Solo stringhe di almeno 4 caratteri: con chiavi/colonne corte il contains
                 // dava falsi positivi ("Paid" → "id" → BOOKING_ID, "In" → "origine").
                 for (Map.Entry<String, String> e : expectedHeaders.entrySet()) {
-                    String key = e.getKey();
-                    if (key.length() >= 4 && norm.length() >= 4
-                            && (norm.contains(key) || key.contains(norm))) {
+                    String key = senzaDiacritici(e.getKey());
+                    if (key.length() >= 4 && normSenzaAccenti.length() >= 4
+                            && (normSenzaAccenti.contains(key) || key.contains(normSenzaAccenti))) {
                         field = e.getValue();
                         break;
                     }
@@ -1225,6 +1440,11 @@ public class BookingImportService {
 
     private String normalize(String s) {
         return s == null ? "" : s.trim().toLowerCase().replaceAll("\\s+", " ");
+    }
+
+    /** Toglie i segni diacritici (à, á → a): solo per confrontare le intestazioni. */
+    private static String senzaDiacritici(String s) {
+        return Normalizer.normalize(s, Normalizer.Form.NFD).replaceAll("\\p{M}", "");
     }
 
     private String mapVal(Map<String, String> row, Map<String, String> mapping, String field) {
@@ -1312,11 +1532,18 @@ public class BookingImportService {
 
     private String nullSeBlank(String s) { return blank(s) ? null : s.trim(); }
 
+    /** Paese dal file: null se vuoto o senza lettere né cifre (segnaposto come "." o "-"). */
+    private String valorePaese(String s) {
+        String v = nullSeBlank(s);
+        return v == null || v.codePoints().noneMatch(Character::isLetterOrDigit) ? null : v;
+    }
+
     private String orEmpty(String s) { return s != null ? s : ""; }
 
+    /** Un ospite del file ospiti. Package-private per i test di scegliDestinatario. */
     @lombok.Data
     @lombok.Builder
-    private static class GuestData {
+    static class GuestData {
         private String firstName;
         private String lastName;
         private String birthDate;
@@ -1324,7 +1551,13 @@ public class BookingImportService {
         private String birthPlace;
         private String docType;
         private String docNumber;
+        /** Cittadinanza (colonna Nazionalità): fonte di guest_country e del paese della fattura. */
         private String country;
+        /** Paese di nascita (colonna Nazione): solo informativo. */
+        private String nazioneNascita;
+        /** Tipo alloggiato (capo famiglia, capo gruppo, ... o codici 17/18). */
+        private String tipoAlloggiato;
+        private String citta;
         private String codiceFiscale;
         private String indirizzo;
         private String telefono;

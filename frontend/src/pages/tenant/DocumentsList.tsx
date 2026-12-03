@@ -19,6 +19,7 @@ import { getDocuments, downloadDocumentPdf, elaboraRisposteSdi, getStatoFiscaleR
 import { annullaNdc } from '@/api/bookingApi';
 import Paginazione from '@/components/Paginazione';
 import { useToast } from '@/hooks/use-toast';
+import { useAuth } from '@/contexts/AuthContext';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { labelStatoDocumento, labelTipoDocumento, labelStatoCu } from '@/lib/statiLabels';
 
@@ -132,6 +133,10 @@ const DocumentsList = () => {
   const [isProcessingSdi, setIsProcessingSdi] = useState(false);
   // Trasmissione SDI del tenant: se false "Invia a SDI" e "Verifica risposte SDI" disabilitati
   const sdiAbilitato = useSdiAbilitato();
+  // "Verifica risposte SDI": il backend lo riserva a tenant_admin (e super_admin), il pm_user
+  // riceverebbe 403
+  const { user } = useAuth();
+  const puoElaborareRisposte = user?.role !== 'pm_user';
   const sdiDisabilitato = sdiAbilitato === false;
   const [sdiDettagli, setSdiDettagli] = useState<string[] | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
@@ -314,9 +319,17 @@ const DocumentsList = () => {
         title: 'Download completato',
         description: marcaInviati
           ? `${res.inclusi} XML nello ZIP, ${res.marcati} marcati come inviati manualmente`
-            + (res.scartati > 0 ? `, ${res.scartati} scartati o non marcati` : '')
+            + (res.scartati > 0 ? `, ${res.scartati} scartati o non marcati (i non marcati per dati ospite incompleti restano nello ZIP: motivo nel dettaglio del documento)` : '')
           : `${res.inclusi} XML nello ZIP` + (res.scartati > 0 ? `, ${res.scartati} documenti scartati` : ''),
       });
+      // File inclusi che lo SDI scarterebbe (dati ospite): il motivo è nella card SDI del documento
+      if (res.avvisi > 0) {
+        toast({
+          title: 'Attenzione: dati ospite incompleti',
+          description: `${res.avvisi} XML nello ZIP verrebbero scartati dallo SDI (paese o codice fiscale dell'ospite): il motivo è nel dettaglio di ciascun documento.`,
+          variant: 'destructive',
+        });
+      }
     } catch (err) {
       toast({ title: 'Errore', description: (err as Error).message, variant: 'destructive' });
     } finally {
@@ -518,20 +531,22 @@ const DocumentsList = () => {
                 <SelectItem value="rejected">Rifiutato</SelectItem>
               </SelectContent>
             </Select>
-            <SdiDisabilitatoTooltip disabilitato={sdiDisabilitato}>
-              <Button
-                variant="outline"
-                className="gap-2"
-                onClick={handleElaboraRisposte}
-                disabled={isProcessingSdi || sdiDisabilitato}
-                title={sdiDisabilitato ? undefined : 'Legge le ricevute SDI ricevute e aggiorna lo stato dei documenti'}
-              >
-                {isProcessingSdi
-                  ? <Loader2 className="h-4 w-4 animate-spin" />
-                  : <RefreshCw className="h-4 w-4" />}
-                {isProcessingSdi ? 'Elaborazione…' : 'Verifica risposte SDI'}
-              </Button>
-            </SdiDisabilitatoTooltip>
+            {puoElaborareRisposte && (
+              <SdiDisabilitatoTooltip disabilitato={sdiDisabilitato}>
+                <Button
+                  variant="outline"
+                  className="gap-2"
+                  onClick={handleElaboraRisposte}
+                  disabled={isProcessingSdi || sdiDisabilitato}
+                  title={sdiDisabilitato ? undefined : 'Legge le ricevute SDI ricevute e aggiorna lo stato dei documenti'}
+                >
+                  {isProcessingSdi
+                    ? <Loader2 className="h-4 w-4 animate-spin" />
+                    : <RefreshCw className="h-4 w-4" />}
+                  {isProcessingSdi ? 'Elaborazione…' : 'Verifica risposte SDI'}
+                </Button>
+              </SdiDisabilitatoTooltip>
+            )}
           </div>
 
           {/* Seconda riga: periodo (mese/anno) e intervallo di date di emissione.

@@ -33,6 +33,9 @@ public class BookingListDTO {
     private BigDecimal pmNetAmount;
     // Nazione ospite (100000100 = Italia, altro = estero)
     private String guestCountry;
+    // Paese ISO dell'ospite (migration 040) e flag "straniero senza paese ISO" (invio SDI bloccato)
+    private String guestPaeseIso;
+    private Boolean paeseMancante;
     // Bollo addebitato al proprietario (voce 'bollo' dello split)
     private Boolean bolloAddebitato;
     // Tassa di soggiorno: servono in lista per segnalare quando è già dentro il lordo

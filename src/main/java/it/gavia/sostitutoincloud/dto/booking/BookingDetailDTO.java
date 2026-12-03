@@ -31,6 +31,12 @@ public class BookingDetailDTO {
     private String guestDocType;
     private String guestDocNumber;
     private String guestCountry;
+    /** Paese ISO 3166-1 alpha-2 dell'ospite (null = non indicato). */
+    private String guestPaeseIso;
+    /** Paese di nascita ISO alpha-2 (dal file ospiti, sola lettura). */
+    private String guestPaeseNascitaIso;
+    /** Città dell'ospite (Sede dello straniero nell'XML SDI). */
+    private String guestCitta;
     private String guestAddress;
     private String guestPhone;
     private String guestEmail;

@@ -12,7 +12,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Card, CardContent } from '@/components/ui/card';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
-import { Search, Filter, Eye, Upload, Plus, AlertTriangle, Trash2, X, ChevronDown, FileText, Receipt, FileX, Send } from 'lucide-react';
+import { Search, Filter, Eye, Upload, Plus, AlertTriangle, Trash2, X, ChevronDown, FileText, Receipt, FileX, Send, Globe } from 'lucide-react';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { downloadDocumentPdf } from '@/api/documentApi';
 import { getBookings, deleteBooking, generaDocumentiBatch, inviaEmailBatch, type BookingListItem, type BatchRisultato } from '@/api/bookingApi';
@@ -23,6 +23,7 @@ import { useLookup } from '@/contexts/LookupContext';
 import { useToast } from '@/hooks/use-toast';
 import { STATI_PRENOTAZIONE } from '@/lib/statiLabels';
 import { oggettoEmailIniziale } from '@/lib/emailDocumenti';
+import StranieriSenzaPaeseDialog from '@/components/StranieriSenzaPaeseDialog';
 
 // Stati scartati dalla generazione massiva: stessi codici di
 // DocumentGenerationService.generaBatch() (STATO_STORNATA, STATO_CANCELLED)
@@ -121,6 +122,7 @@ const BookingsList = () => {
   const righeViste = useRef(new Map<number, { checkoutDate: string; fatturaId?: number; statoPrenotazione?: string }>());
   const [generando, setGenerando] = useState(false);
   const [showEmailDialog, setShowEmailDialog] = useState(false);
+  const [showPaeseMancante, setShowPaeseMancante] = useState(false);
   const [emailOggetto, setEmailOggetto] = useState('');
   const [emailTesto, setEmailTesto] = useState('');
   const [inviandoEmail, setInviandoEmail] = useState(false);
@@ -352,6 +354,9 @@ const BookingsList = () => {
               <X className="h-4 w-4" /> Reset filtri
             </Button>
           )}
+          <Button size="sm" variant="outline" className="gap-2" onClick={() => setShowPaeseMancante(true)}>
+            <Globe className="h-4 w-4" /> Stranieri senza paese
+          </Button>
           <Button size="sm" variant="outline" className="gap-2" onClick={() => navigate('/bookings/new')}>
             <Plus className="h-4 w-4" /> Nuova prenotazione
           </Button>
@@ -552,6 +557,12 @@ const BookingsList = () => {
         </div>
       )}
 
+      <StranieriSenzaPaeseDialog
+        open={showPaeseMancante}
+        onClose={() => setShowPaeseMancante(false)}
+        onApplicato={() => setReloadKey(k => k + 1)}
+      />
+
       <Dialog open={showGeneraDialog} onOpenChange={open => { if (!generando) setShowGeneraDialog(open); }}>
         <DialogContent>
           <DialogHeader>
@@ -716,7 +727,15 @@ const BookingsList = () => {
                         {b.pmNetAmount != null && b.pmNetAmount > 0 ? fmtEur(b.pmNetAmount) : '—'}
                       </TableCell>
                       <TableCell className="text-center text-sm whitespace-nowrap">
-                        {isItaliano(b.guestCountry) ? 'Sì 🇮🇹' : isEstero(b.guestCountry) ? 'No 🌍' : '—'}
+                        {b.paeseMancante ? (
+                          <Tooltip>
+                            <TooltipTrigger asChild>
+                              <span className="text-warning">No 🌍 ?</span>
+                            </TooltipTrigger>
+                            <TooltipContent>Paese non indicato: invio SDI bloccato</TooltipContent>
+                          </Tooltip>
+                        ) : isItaliano(b.guestCountry) ? 'Sì 🇮🇹'
+                          : isEstero(b.guestCountry) ? `No 🌍${b.guestPaeseIso ? ` ${b.guestPaeseIso}` : ''}` : '—'}
                       </TableCell>
                       <TableCell>
                         <div className="flex items-center gap-1.5">

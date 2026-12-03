@@ -17,7 +17,11 @@ public class GuestUpdateDTO {
     private String guestDocType;
     private String guestDocNumber;
     private String guestCountry;
+    /** Paese ISO 3166-1 alpha-2: null = invariato, "" = rimuove il paese. */
+    private String guestPaeseIso;
     private String guestAddress;
+    /** Città: null = invariata, "" o valore senza lettere (es. ".") = rimossa. */
+    private String guestCitta;
     private String guestPhone;
     /** Più indirizzi separati da ; — stringa vuota = rimuovi. */
     private String guestEmail;

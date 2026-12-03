@@ -8,6 +8,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Switch } from '@/components/ui/switch';
 import { ArrowLeft, Loader2, AlertCircle } from 'lucide-react';
 import ComuneAutocomplete from '@/components/ComuneAutocomplete';
+import PaeseSelect, { campiPaese, useNazioniEstere } from '@/components/PaeseSelect';
 import { get } from '@/lib/apiClient';
 import { getProperties, type PropertyListItem } from '@/api/propertyApi';
 import { createBooking, type BookingCreateRequest } from '@/api/bookingApi';
@@ -68,6 +69,9 @@ const BookingNew = () => {
   const [docNumber, setDocNumber] = useState('');
   // 100000100 = Italia, 999999999 = straniero generico (stessa codifica dei file di import)
   const [country, setCountry] = useState('100000100');
+  // Paese dell'ospite straniero: ISO, "istat:NNN" per i paesi senza ISO, "" se non indicato
+  const nazioniEstere = useNazioniEstere();
+  const [paese, setPaese] = useState('');
   const [address, setAddress] = useState('');
   const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
@@ -104,6 +108,10 @@ const BookingNew = () => {
     setError(null);
     setSaving(true);
     try {
+      // Paese: con Italia IT; con Straniero l'ISO scelto, oppure nessun ISO e il nome del paese
+      // in guestCountry per i paesi senza ISO (Kosovo, Sark)
+      const estero = country !== '100000100';
+      const { guestPaeseIso, nomeSenzaIso } = estero ? campiPaese(nazioniEstere, paese) : { guestPaeseIso: 'IT', nomeSenzaIso: undefined };
       const payload: BookingCreateRequest = {
         fkPropertyId: Number(propertyId),
         fkCanaleOtaId: canaleId !== NESSUN_CANALE ? Number(canaleId) : undefined,
@@ -120,7 +128,8 @@ const BookingNew = () => {
         guestBirthPlace: birthPlace.trim() || undefined,
         guestDocType: docType || undefined,
         guestDocNumber: docNumber.trim() || undefined,
-        guestCountry: country,
+        guestCountry: nomeSenzaIso ?? country,
+        guestPaeseIso: guestPaeseIso || undefined,
         guestAddress: address.trim() || undefined,
         guestPhone: phone.trim() || undefined,
         guestEmail: email.trim() || undefined,
@@ -314,7 +323,7 @@ const BookingNew = () => {
 
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1">
-                <Label className="text-xs">Paese</Label>
+                <Label className="text-xs">Nazione</Label>
                 <Select value={country} onValueChange={setCountry}>
                   <SelectTrigger><SelectValue /></SelectTrigger>
                   <SelectContent>
@@ -328,6 +337,13 @@ const BookingNew = () => {
                 <Input value={phone} onChange={e => setPhone(e.target.value)} placeholder="+39 …" />
               </div>
             </div>
+
+            {country === '999999999' && (
+              <div className="space-y-1">
+                <Label className="text-xs">Paese</Label>
+                <PaeseSelect nazioni={nazioniEstere} value={paese} onChange={setPaese} />
+              </div>
+            )}
 
             <div className="space-y-1">
               <Label className="text-xs">Email ospite</Label>

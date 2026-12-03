@@ -39,6 +39,8 @@ public class BookingCreateDTO {
     private String guestDocType;
     private String guestDocNumber;
     private String guestCountry;
+    /** Paese ISO 3166-1 alpha-2 dell'ospite, facoltativo (lookup nazione). */
+    private String guestPaeseIso;
     private String guestAddress;
     private String guestPhone;
     private String guestEmail;           // opzionale — più indirizzi separati da ;

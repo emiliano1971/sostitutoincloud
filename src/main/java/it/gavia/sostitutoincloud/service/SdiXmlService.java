@@ -5,6 +5,7 @@ import it.gavia.sostitutoincloud.dao.BookingSplitEconomicoDAO;
 import it.gavia.sostitutoincloud.dao.ComuneItalianoDAO;
 import it.gavia.sostitutoincloud.dao.FiscalDocumentDAO;
 import it.gavia.sostitutoincloud.dao.FiscalDocumentRigaNdcDAO;
+import it.gavia.sostitutoincloud.dao.NazioneDAO;
 import it.gavia.sostitutoincloud.dao.PropertyDAO;
 import it.gavia.sostitutoincloud.dao.SdiProgressivoDAO;
 import it.gavia.sostitutoincloud.dao.StatoDocumentoDAO;
@@ -17,11 +18,14 @@ import it.gavia.sostitutoincloud.model.Booking;
 import it.gavia.sostitutoincloud.model.ComuneItaliano;
 import it.gavia.sostitutoincloud.model.FiscalDocument;
 import it.gavia.sostitutoincloud.model.FiscalDocumentRigaNdc;
+import it.gavia.sostitutoincloud.model.Nazione;
 import it.gavia.sostitutoincloud.model.Property;
 import it.gavia.sostitutoincloud.model.StatoDocumento;
 import it.gavia.sostitutoincloud.model.Tenant;
 import it.gavia.sostitutoincloud.model.TenantSettings;
 import it.gavia.sostitutoincloud.model.TipoDocumento;
+import it.gavia.sostitutoincloud.util.CittaUtils;
+import it.gavia.sostitutoincloud.util.NazioneUtils;
 import lombok.extern.log4j.Log4j2;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -41,6 +45,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.NoSuchElementException;
+import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -80,6 +85,16 @@ public class SdiXmlService {
     private static final String REGIME_FISCALE_DEFAULT = "RF01";
     private static final String NATURA_ESENTE_DEFAULT = "N2.1";
     private static final String CAP_DEFAULT = "00000";
+    /** IdCodice convenzionale per il cessionario estero senza identificativo fiscale. */
+    private static final String ID_CODICE_ESTERO_ASSENTE = "0000000";
+    /** Prefisso del CF fittizio generato per gli stranieri (CodiceFiscaleService.generaCfEstero). */
+    private static final String PREFISSO_CF_ESTERO = "EST";
+    private static final int MAX_ID_CODICE = 28;
+    private static final int MAX_INDIRIZZO = 60;
+    /** Lunghezza massima di Sede/Comune nel tracciato FatturaPA. */
+    private static final int MAX_COMUNE = 60;
+    /** Comune della Sede quando il dato manca. */
+    static final String COMUNE_ND = "N.D.";
     private static final String PROVINCIA_DEFAULT = "RM";
     private static final DateTimeFormatter DATA_SDI = DateTimeFormatter.ofPattern("yyyy-MM-dd");
     private static final BigDecimal CENTO = new BigDecimal("100");
@@ -113,6 +128,7 @@ public class SdiXmlService {
     private final VociFatturaPmService vociFatturaPmService;
     private final FiscalDocumentRigaNdcDAO rigaNdcDAO;
     private final BookingSplitEconomicoDAO splitEconomicoDAO;
+    private final NazioneDAO nazioneDAO;
 
     public SdiXmlService(FiscalDocumentDAO fiscalDocumentDAO,
                          BookingDAO bookingDAO,
@@ -126,7 +142,9 @@ public class SdiXmlService {
                          AuditService auditService,
                          VociFatturaPmService vociFatturaPmService,
                          FiscalDocumentRigaNdcDAO rigaNdcDAO,
-                         BookingSplitEconomicoDAO splitEconomicoDAO) {
+                         BookingSplitEconomicoDAO splitEconomicoDAO,
+                         NazioneDAO nazioneDAO) {
+        this.nazioneDAO = nazioneDAO;
         this.vociFatturaPmService = vociFatturaPmService;
         this.rigaNdcDAO = rigaNdcDAO;
         this.splitEconomicoDAO = splitEconomicoDAO;
@@ -171,6 +189,14 @@ public class SdiXmlService {
         if (piva.isBlank()) {
             throw new IllegalStateException(
                     "Partita IVA o codice fiscale del tenant mancanti: obbligatori per l'invio SDI");
+        }
+
+        // 2b. Dati del cessionario che lo SDI scarterebbe (00313/00417): rifiuto PRIMA del
+        // progressivo e fuori dal try, quindi nessun progressivo consumato e documento non in 'error'.
+        String blocco = motivoBloccoInvio(booking);
+        if (blocco != null) {
+            log.warn("SdiXmlService.generaEInvia() - docId={} invio bloccato: {}", fiscalDocumentId, blocco);
+            throw new IllegalStateException(blocco);
         }
 
         // 3. Progressivo invio (contatore globale atomico)
@@ -384,10 +410,13 @@ public class SdiXmlService {
         String progressivo = notBlank(doc.getSdiProgressivo()) ? doc.getSdiProgressivo() : PROGRESSIVO_ANTEPRIMA;
         String xml = buildXml(doc, fatturaCollegata, booking, tenant, settings, property, piva, progressivo);
         String nomeFile = "IT" + piva + "_" + progressivo + ".xml";
-        log.info("SdiXmlService.generaXmlRuntime() - docId={} file={}", fiscalDocumentId, nomeFile);
+        // Download e ZIP non si bloccano: il motivo viaggia come avviso
+        String avviso = motivoBloccoInvio(booking);
+        log.info("SdiXmlService.generaXmlRuntime() - docId={} file={} avviso={}", fiscalDocumentId, nomeFile, avviso);
         return SdiFileDTO.builder()
                 .nomeFile(nomeFile)
                 .contenuto(xml.getBytes(StandardCharsets.UTF_8))
+                .avviso(avviso)
                 .build();
     }
 
@@ -401,6 +430,14 @@ public class SdiXmlService {
     public void segnaInviataManualmente(Integer tenantId, Integer fiscalDocumentId) {
         FiscalDocument doc = caricaTrasmissibile(tenantId, fiscalDocumentId);
         verificaInviabile(doc);
+        // Stessi dati del cessionario dell'invio: con un blocco attivo (paese o CF dell'ospite)
+        // il documento non si marca, anche dallo ZIP con marcatura (il file resta nello ZIP).
+        Booking booking = doc.getFkBookingId() != null ? bookingDAO.findById(doc.getFkBookingId()).orElse(null) : null;
+        String blocco = motivoBloccoInvio(booking);
+        if (blocco != null) {
+            log.warn("SdiXmlService.segnaInviataManualmente() - docId={} marcatura bloccata: {}", fiscalDocumentId, blocco);
+            throw new IllegalStateException("Non marcabile come inviata manualmente: " + blocco);
+        }
         fiscalDocumentDAO.updateSdiManuale(fiscalDocumentId);
         auditService.log("sdi.manuale", "FiscalDocument", fiscalDocumentId,
                 "Marcata come inviata manualmente allo SDI");
@@ -464,6 +501,11 @@ public class SdiXmlService {
                 zip.write(file.getContenuto());
                 zip.closeEntry();
                 inclusi++;
+                // Con la marcatura il motivo finisce nello scarto "incluso ma non marcato": niente
+                // avviso, per non contare due volte lo stesso documento
+                if (file.getAvviso() != null && !marcaManuale) {
+                    scarti.getAvvisi().add(numero + ": " + file.getAvviso());
+                }
                 if (marcaManuale) {
                     try {
                         segnaInviataManualmente(tenantId, docId);
@@ -560,7 +602,8 @@ public class SdiXmlService {
                             TenantSettings settings, Property property,
                             String piva, String progressivo) {
         boolean notaCredito = fatturaCollegata != null;
-        boolean ospiteItaliano = isOspiteItaliano(booking);
+        Cessionario cessionario = classificaCessionario(booking);
+        boolean ospiteItaliano = cessionario.italiano();
         BigDecimal aliquota = nz(doc.getAliquotaIva());
         String natura = settings != null && settings.getNaturaIvaEsente() != null
                 ? settings.getNaturaIvaEsente() : NATURA_ESENTE_DEFAULT;
@@ -600,9 +643,9 @@ public class SdiXmlService {
         x.append("      <CodiceDestinatario>")
                 .append(ospiteItaliano ? CODICE_DEST_ITALIA : CODICE_DEST_ESTERO)
                 .append("</CodiceDestinatario>\n");
-        if (notBlank(tenant.getPec())) {
-            x.append("      <PECDestinatario>").append(esc(tenant.getPec())).append("</PECDestinatario>\n");
-        }
+        // Nessuna PECDestinatario: il cessionario è un consumatore (ospite). Con 0000000 senza PEC
+        // lo SDI mette la fattura nell'area riservata del cliente; la PEC del tenant (cedente) la
+        // farebbe recapitare al PM stesso. Con XXXXXXX la PEC non è ammessa.
         x.append("    </DatiTrasmissione>\n");
 
         // ── CEDENTE/PRESTATORE = PM (tenant) ──
@@ -647,14 +690,19 @@ public class SdiXmlService {
             if (notBlank(cfOspite)) {
                 x.append("        <CodiceFiscale>").append(esc(soloAlfanumerico(cfOspite))).append("</CodiceFiscale>\n");
             }
-        } else if (notBlank(cfOspite) && !cfOspite.toUpperCase(Locale.ITALY).startsWith("EST")) {
-            // Straniero con identificativo fiscale reale. Il paese non è memorizzato → XX.
+        } else {
+            // Straniero (CodiceDestinatario XXXXXXX): IdFiscaleIVA sempre presente (00313/00417) con
+            // IdPaese ISO e IdCodice = identificativo estero, oppure 0000000 se manca (CF fittizio
+            // EST... o nessun CF). Senza paese ISO l'invio è bloccato; qui si arriva solo dal
+            // download/ZIP, che riportano l'avviso, e IdPaese resta XX.
+            String idCodice = notBlank(cfOspite) && !cfEstero(cfOspite)
+                    ? tronca(soloAlfanumerico(cfOspite), MAX_ID_CODICE) : "";
             x.append("        <IdFiscaleIVA>\n");
-            x.append("          <IdPaese>XX</IdPaese>\n");
-            x.append("          <IdCodice>").append(esc(soloAlfanumerico(cfOspite))).append("</IdCodice>\n");
+            x.append("          <IdPaese>").append(esc(paeseXml(cessionario))).append("</IdPaese>\n");
+            x.append("          <IdCodice>").append(esc(idCodice.isEmpty() ? ID_CODICE_ESTERO_ASSENTE : idCodice))
+                    .append("</IdCodice>\n");
             x.append("        </IdFiscaleIVA>\n");
         }
-        // CF fittizio EST...: nessun identificativo fiscale (ospite straniero senza CF)
         x.append("        <Anagrafica>\n");
         String nomeOspite = notBlank(booking.getGuestName()) ? booking.getGuestName().trim() : "Cliente";
         if (nomeOspite.contains(" ")) {
@@ -666,17 +714,27 @@ public class SdiXmlService {
         }
         x.append("        </Anagrafica>\n");
         x.append("      </DatiAnagrafici>\n");
-        // Sede obbligatoria: l'indirizzo dell'ospite non è tra i dati raccolti,
-        // si usa il comune dell'immobile con indirizzo/CAP generici.
-        String comuneOspite = property != null && notBlank(property.getCity()) ? property.getCity() : "N.D.";
+        // Sede obbligatoria. Italiano: comune dell'immobile con indirizzo/CAP generici (invariato).
+        // Straniero: città dell'ospite se presente (un valore senza lettere conta come mancante),
+        // altrimenti "N.D.": il comune dell'immobile non è la sua sede.
+        String comuneOspite;
+        if (ospiteItaliano) {
+            comuneOspite = property != null && notBlank(property.getCity()) ? property.getCity() : COMUNE_ND;
+        } else {
+            String citta = CittaUtils.normalizza(booking.getGuestCitta());
+            comuneOspite = citta != null ? tronca(citta, MAX_COMUNE) : COMUNE_ND;
+        }
+        // Straniero: indirizzo dell'ospite se presente (non usato per l'italiano, invariato)
+        String indirizzoOspite = !ospiteItaliano && notBlank(booking.getGuestAddress())
+                ? tronca(booking.getGuestAddress().trim(), MAX_INDIRIZZO) : "Via generica 1";
         x.append("      <Sede>\n");
-        x.append("        <Indirizzo>Via generica 1</Indirizzo>\n");
+        x.append("        <Indirizzo>").append(esc(indirizzoOspite)).append("</Indirizzo>\n");
         x.append("        <CAP>").append(CAP_DEFAULT).append("</CAP>\n");
         x.append("        <Comune>").append(esc(comuneOspite)).append("</Comune>\n");
         if (ospiteItaliano) {
             x.append("        <Provincia>").append(esc(provinciaDaComune(comuneOspite))).append("</Provincia>\n");
         }
-        x.append("        <Nazione>").append(ospiteItaliano ? "IT" : "XX").append("</Nazione>\n");
+        x.append("        <Nazione>").append(esc(ospiteItaliano ? "IT" : paeseXml(cessionario))).append("</Nazione>\n");
         x.append("      </Sede>\n");
         x.append("    </CessionarioCommittente>\n");
         x.append("  </FatturaElettronicaHeader>\n");
@@ -849,17 +907,83 @@ public class SdiXmlService {
 
     // ────────────────────────────── helper ──────────────────────────────
 
+    /** Cessionario: italiano o estero, con il paese ISO (null = estero senza paese). */
+    record Cessionario(boolean italiano, String paeseIso) {}
+
     /**
-     * Ospite considerato italiano quando guest_country è 'Italia' oppure non è valorizzato:
-     * su molte prenotazioni il campo è vuoto pur essendoci un CF italiano valido, e trattarle
-     * come estere produrrebbe CodiceDestinatario XXXXXXX e Nazione XX su una fattura interna.
+     * Classificazione unica del cessionario per l'XML e per il blocco dell'invio.
+     * Con guest_paese_iso decide quello (IT = italiano). Senza, l'ospite è estero se la nazione
+     * (guest_country) è estera secondo NazioneUtils oppure il CF è il fittizio EST...;
+     * altrimenti è italiano: anche con guest_country vuoto, come prima.
      */
-    private boolean isOspiteItaliano(Booking booking) {
-        String paese = booking.getGuestCountry();
-        return paese == null || paese.isBlank() || "Italia".equalsIgnoreCase(paese.trim());
+    Cessionario classificaCessionario(Booking booking) {
+        String iso = notBlank(booking.getGuestPaeseIso()) ? booking.getGuestPaeseIso().trim().toUpperCase(Locale.ROOT) : null;
+        if (iso != null) {
+            return new Cessionario("IT".equals(iso), iso);
+        }
+        String cf = booking.getGuestTaxCode();
+        boolean estero = NazioneUtils.isNazioneEstera(booking.getGuestCountry()) || (notBlank(cf) && cfEstero(cf));
+        return new Cessionario(!estero, estero ? null : "IT");
+    }
+
+    /**
+     * Motivo per cui lo SDI scarterebbe la fattura per i dati del cessionario, o null se inviabile.
+     * Blocca l'invio (generaEInvia, quindi singolo, Riprova, massivo, auto-invio); per download
+     * e ZIP è solo un avviso. Mostrato anche nella card SDI del dettaglio documento.
+     */
+    public String motivoBloccoInvio(Booking booking) {
+        if (booking == null) {
+            return null;
+        }
+        Cessionario c = classificaCessionario(booking);
+        String rif = notBlank(booking.getExternalBookingId()) ? booking.getExternalBookingId() : "#" + booking.getId();
+        String cf = notBlank(booking.getGuestTaxCode()) ? booking.getGuestTaxCode().trim() : null;
+        if (c.italiano()) {
+            if (cf == null) {
+                return "Codice fiscale dell'ospite italiano mancante: indicarlo nella scheda ospite della prenotazione "
+                        + rif + " prima dell'invio allo SDI";
+            }
+            if (cfEstero(cf)) {
+                return "L'ospite italiano ha il codice fiscale fittizio per stranieri (" + cf + "): indicare il "
+                        + "codice fiscale reale, o il paese estero, nella scheda ospite della prenotazione " + rif
+                        + " prima dell'invio allo SDI";
+            }
+            return null;
+        }
+        if (c.paeseIso() == null) {
+            Optional<Nazione> nazione = nazioneDAO.risolvi(booking.getGuestCountry());
+            if (nazione.isPresent() && nazione.get().getIso2() == null) {
+                return "Paese dell'ospite senza codice ISO (" + nazione.get().getNomeIt() + "): lo SDI richiede il "
+                        + "codice ISO del paese, la fattura della prenotazione " + rif + " non può essere inviata";
+            }
+            return "Paese dell'ospite mancante: indicarlo nella scheda ospite della prenotazione " + rif
+                    + " prima dell'invio allo SDI";
+        }
+        return null;
+    }
+
+    private static boolean cfEstero(String cf) {
+        return cf.trim().toUpperCase(Locale.ROOT).startsWith(PREFISSO_CF_ESTERO);
+    }
+
+    /** IdPaese/Nazione del cessionario estero; XX solo nell'XML di download senza paese. */
+    private static String paeseXml(Cessionario c) {
+        return c.paeseIso() != null ? c.paeseIso() : "XX";
+    }
+
+    private static String tronca(String v, int max) {
+        return v.length() > max ? v.substring(0, max) : v;
     }
 
     /** Identificativo per il nome file e IdTrasmittente: partita IVA, altrimenti codice fiscale. */
+    /**
+     * Identificativo del tenant usato nei nomi file SDI (IT{identificativo}_{progressivo}.xml),
+     * stessa regola dell'invio; stringa vuota se il tenant non ha né P.IVA né codice fiscale.
+     */
+    public String identificativoFiscale(Integer tenantId) {
+        return tenantDAO.findById(tenantId).map(this::identificativoFiscale).orElse("");
+    }
+
     private String identificativoFiscale(Tenant tenant) {
         if (notBlank(tenant.getVatNumber())) {
             return soloAlfanumerico(tenant.getVatNumber());

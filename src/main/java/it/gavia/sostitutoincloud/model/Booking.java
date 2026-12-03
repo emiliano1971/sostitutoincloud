@@ -37,6 +37,12 @@ public class Booking {
     private String guestDocType;
     private String guestDocNumber;
     private String guestCountry;
+    /** Paese ISO 3166-1 alpha-2 dell'ospite (migration 040, lookup nazione.iso2). */
+    private String guestPaeseIso;
+    /** Paese di nascita ISO alpha-2 (migration 041): solo informativo. */
+    private String guestPaeseNascitaIso;
+    /** Città dell'ospite (migration 041): Comune della Sede dello straniero nell'XML SDI. */
+    private String guestCitta;
     private String guestAddress;
     private String guestPhone;
     /** Email ospite, più indirizzi separati da ; (migration 031). */

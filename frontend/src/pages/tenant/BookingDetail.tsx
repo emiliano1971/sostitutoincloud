@@ -13,6 +13,7 @@ import { getContractRules, type ContractRule } from '@/api/contractApi';
 import { cn } from '@/lib/utils';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import GuestEditDialog from '@/components/GuestEditDialog';
+import { etichettaPaese, stranieroSenzaPaese, useNazioni } from '@/components/PaeseSelect';
 import {
   getBookingById,
   updateBookingSplit,
@@ -314,6 +315,8 @@ const BookingDetail = () => {
   const [copiando, setCopiando] = useState(false);
   const [guestEditOpen, setGuestEditOpen] = useState(false);
   const [booking, setBooking] = useState<BookingDetailType | null>(null);
+  // Lookup nazioni per mostrare il nome del paese dell'ospite (e di nascita) dal codice ISO
+  const nazioni = useNazioni();
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [generatedReceipt, setGeneratedReceipt] = useState<DocumentGenerateResponse | null>(null);
@@ -1055,6 +1058,7 @@ const BookingDetail = () => {
   // (booking_split_economico con include_in_fattura_pm e importo > 0, voci extra comprese).
   const righeFatturaPm = (booking.righeSplit ?? []).filter(r => r.includeInFatturaPm && r.importo > 0);
 
+  const paeseMancante = stranieroSenzaPaese(booking.guestCountry, booking.guestPaeseIso, booking.guestTaxCode);
   const datiFatturazioneMancanti =
     !booking.guestTaxCode ||
     booking.guestTaxCode.trim() === '';
@@ -1120,6 +1124,20 @@ const BookingDetail = () => {
               )}
               {booking.guestBirthPlace && (
                 <div className="flex justify-between"><span className="text-muted-foreground">Comune nascita</span><span>{booking.guestBirthPlace}</span></div>
+              )}
+              {(booking.guestPaeseIso || paeseMancante) && (
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">Paese</span>
+                  {booking.guestPaeseIso
+                    ? <span>{etichettaPaese(nazioni, booking.guestPaeseIso)}</span>
+                    : <span className="text-warning">Non indicato: invio SDI bloccato</span>}
+                </div>
+              )}
+              {booking.guestPaeseNascitaIso && booking.guestPaeseNascitaIso !== booking.guestPaeseIso && (
+                <div className="flex justify-between"><span className="text-muted-foreground">Paese di nascita</span><span>{etichettaPaese(nazioni, booking.guestPaeseNascitaIso)}</span></div>
+              )}
+              {booking.guestCitta && (
+                <div className="flex justify-between"><span className="text-muted-foreground">Città</span><span>{booking.guestCitta}</span></div>
               )}
               {(booking.guestDocType || booking.guestDocNumber) && (
                 <div className="flex justify-between"><span className="text-muted-foreground">Documento</span><span>{[booking.guestDocType?.replace('_', ' '), booking.guestDocNumber].filter(Boolean).join(' · ')}</span></div>
@@ -1675,6 +1693,8 @@ const BookingDetail = () => {
             guestDocType: booking.guestDocType,
             guestDocNumber: booking.guestDocNumber,
             guestCountry: booking.guestCountry,
+            guestPaeseIso: booking.guestPaeseIso,
+            guestCitta: booking.guestCitta,
             guestAddress: booking.guestAddress,
             guestPhone: booking.guestPhone,
             guestEmail: booking.guestEmail,

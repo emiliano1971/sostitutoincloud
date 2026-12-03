@@ -25,7 +25,11 @@ import it.gavia.sostitutoincloud.service.DocumentGenerationService;
 import it.gavia.sostitutoincloud.service.EliminazioneNonConsentitaException;
 import it.gavia.sostitutoincloud.service.DocumentPdfService;
 import it.gavia.sostitutoincloud.service.FiscalDocumentService;
+import it.gavia.sostitutoincloud.dto.sdi.SdiApplicaRequestDTO;
+import it.gavia.sostitutoincloud.dto.sdi.SdiEsitoDocumentoDTO;
+import it.gavia.sostitutoincloud.dto.sdi.SdiNotificaDTO;
 import it.gavia.sostitutoincloud.service.SdiManualeAnnulloService;
+import it.gavia.sostitutoincloud.service.SdiRispostaService;
 import it.gavia.sostitutoincloud.service.SdiXmlService;
 import it.gavia.sostitutoincloud.util.SecurityUtils;
 import lombok.extern.log4j.Log4j2;
@@ -52,6 +56,7 @@ public class DocumentController {
     private final DocumentEliminazioneService documentEliminazioneService;
     private final SdiManualeAnnulloService sdiManualeAnnulloService;
     private final DocumentDataModificaService documentDataModificaService;
+    private final SdiRispostaService sdiRispostaService;
 
     public DocumentController(FiscalDocumentService fiscalDocumentService,
                               DocumentGenerationService documentGenerationService,
@@ -59,8 +64,10 @@ public class DocumentController {
                               SdiXmlService sdiXmlService,
                               DocumentEliminazioneService documentEliminazioneService,
                               SdiManualeAnnulloService sdiManualeAnnulloService,
-                              DocumentDataModificaService documentDataModificaService) {
+                              DocumentDataModificaService documentDataModificaService,
+                              SdiRispostaService sdiRispostaService) {
         this.documentDataModificaService = documentDataModificaService;
+        this.sdiRispostaService = sdiRispostaService;
         this.documentEliminazioneService = documentEliminazioneService;
         this.sdiManualeAnnulloService = sdiManualeAnnulloService;
         this.fiscalDocumentService = fiscalDocumentService;
@@ -166,6 +173,8 @@ public class DocumentController {
                     .header("X-Batch-Inclusi", String.valueOf(batch.inclusi()))
                     .header("X-Batch-Marcati", String.valueOf(batch.marcati()))
                     .header("X-Batch-Scartati", String.valueOf(batch.scarti().getScartati()))
+                    // File inclusi ma che lo SDI scarterebbe (dati ospite): solo avviso
+                    .header("X-Batch-Avvisi", String.valueOf(batch.scarti().getAvvisi().size()))
                     .body(batch.zip());
         } catch (IllegalStateException e) {
             log.warn("DocumentController.zipXml() - {}", e.getMessage());
@@ -258,10 +267,15 @@ public class DocumentController {
         log.info("DocumentController.scaricaXml() - tenantId={} documentId={}", tenantId, id);
         try {
             SdiFileDTO file = sdiXmlService.generaXmlRuntime(tenantId, id);
-            return ResponseEntity.ok()
+            ResponseEntity.BodyBuilder risposta = ResponseEntity.ok()
                     .contentType(MediaType.APPLICATION_XML)
-                    .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + file.getNomeFile() + "\"")
-                    .body(file.getContenuto());
+                    .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + file.getNomeFile() + "\"");
+            if (file.getAvviso() != null) {
+                // URL-encoded: gli header HTTP non portano caratteri non ASCII
+                risposta.header("X-Sdi-Avviso", java.net.URLEncoder.encode(file.getAvviso(),
+                        java.nio.charset.StandardCharsets.UTF_8).replace("+", "%20"));
+            }
+            return risposta.body(file.getContenuto());
         } catch (NoSuchElementException e) {
             log.warn("DocumentController.scaricaXml() - documento non trovato: id={}", id);
             return ResponseEntity.status(HttpStatus.NOT_FOUND)
@@ -328,6 +342,83 @@ public class DocumentController {
                             "error", "Errore generazione XML SDI",
                             "message", "Errore generazione XML SDI"));
         }
+    }
+
+    /**
+     * Notifiche SDI del documento (progressivo attuale e storici) in incoming/, non_abbinati/ e
+     * archivio, con errori NS e applicabilità. Sola lettura: aperto a chi vede il dettaglio,
+     * anche con SDI disabilitato. 404 documento non trovato, 422 tenant senza P.IVA/CF.
+     */
+    @GetMapping("/{id}/sdi-esito")
+    public ResponseEntity<?> sdiEsito(@PathVariable Integer id) {
+        Integer tenantId = SecurityUtils.getCurrentTenantId();
+        log.info("DocumentController.sdiEsito() - tenantId={} documentId={}", tenantId, id);
+        try {
+            SdiEsitoDocumentoDTO esito = sdiRispostaService.cercaNotifiche(tenantId, id);
+            return ResponseEntity.ok(esito);
+        } catch (NoSuchElementException e) {
+            return errore(HttpStatus.NOT_FOUND, e.getMessage());
+        } catch (IllegalStateException e) {
+            return errore(HttpStatus.UNPROCESSABLE_ENTITY, e.getMessage());
+        }
+    }
+
+    /**
+     * Applica una notifica SDI al solo documento (stesso effetto dell'elaborazione globale).
+     * Solo tenant_admin, come /api/sdi/elabora-risposte. 403 ruolo, 400 nome non valido,
+     * 404 documento, 422 SDI disabilitato / notifica assente o non applicabile.
+     */
+    @PostMapping("/{id}/sdi-esito/applica")
+    public ResponseEntity<?> sdiEsitoApplica(@PathVariable Integer id, @RequestBody SdiApplicaRequestDTO body) {
+        if (!SecurityUtils.hasRole("tenant_admin")) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+        }
+        Integer tenantId = SecurityUtils.getCurrentTenantId();
+        String file = body != null ? body.getFile() : null;
+        log.info("DocumentController.sdiEsitoApplica() - tenantId={} documentId={} file={}", tenantId, id, file);
+        try {
+            String messaggio = sdiRispostaService.applica(tenantId, id, file);
+            return ResponseEntity.ok(java.util.Map.of("message", messaggio));
+        } catch (NoSuchElementException e) {
+            return errore(HttpStatus.NOT_FOUND, e.getMessage());
+        } catch (IllegalArgumentException e) {
+            return errore(HttpStatus.BAD_REQUEST, e.getMessage());
+        } catch (IllegalStateException e) {
+            log.warn("DocumentController.sdiEsitoApplica() - non applicabile: {}", e.getMessage());
+            return errore(HttpStatus.UNPROCESSABLE_ENTITY, e.getMessage());
+        }
+    }
+
+    /**
+     * Carica a mano una notifica SDI del documento in incoming/ (poi si applica con /applica).
+     * Solo tenant_admin. 400 file non valido, 404 documento, 409 già presente, 422 SDI
+     * disabilitato o documento senza progressivo.
+     */
+    @PostMapping(value = "/{id}/sdi-esito/carica", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ResponseEntity<?> sdiEsitoCarica(@PathVariable Integer id,
+                                            @RequestParam("file") org.springframework.web.multipart.MultipartFile file) {
+        if (!SecurityUtils.hasRole("tenant_admin")) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+        }
+        Integer tenantId = SecurityUtils.getCurrentTenantId();
+        log.info("DocumentController.sdiEsitoCarica() - tenantId={} documentId={} file={}",
+                tenantId, id, file != null ? file.getOriginalFilename() : null);
+        try {
+            SdiNotificaDTO notifica = sdiRispostaService.carica(tenantId, id, file);
+            return ResponseEntity.ok(notifica);
+        } catch (NoSuchElementException e) {
+            return errore(HttpStatus.NOT_FOUND, e.getMessage());
+        } catch (IllegalArgumentException e) {
+            return errore(HttpStatus.BAD_REQUEST, e.getMessage());
+        } catch (SdiRispostaService.NotificaGiaPresenteException e) {
+            return errore(HttpStatus.CONFLICT, e.getMessage());
+        } catch (IllegalStateException e) {
+            return errore(HttpStatus.UNPROCESSABLE_ENTITY, e.getMessage());
+        }
+    }
+
+    private static ResponseEntity<?> errore(HttpStatus status, String msg) {
+        return ResponseEntity.status(status).body(java.util.Map.of("error", msg, "message", msg));
     }
 
     /**

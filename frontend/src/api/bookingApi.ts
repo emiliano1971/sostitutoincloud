@@ -89,6 +89,10 @@ export interface BookingListItem {
   pmNetAmount?: number;
   /** Nazione ospite: 100000100 = Italia, altro = estero. */
   guestCountry?: string;
+  /** Paese ISO dell'ospite (assente = non indicato). */
+  guestPaeseIso?: string;
+  /** Ospite straniero senza paese ISO: invio SDI bloccato. */
+  paeseMancante?: boolean;
   /** Bollo addebitato al proprietario (voce 'bollo' dello split). */
   bolloAddebitato?: boolean;
   // Assenti (Jackson NON_NULL) sulle prenotazioni senza tassa di soggiorno valorizzata.
@@ -121,6 +125,12 @@ export interface BookingDetail extends BookingListItem {
   guestDocType?: string;
   guestDocNumber?: string;
   guestCountry?: string;
+  /** Paese ISO 3166-1 alpha-2 dell'ospite (assente = non indicato). */
+  guestPaeseIso?: string;
+  /** Paese di nascita ISO (dal file ospiti, sola lettura e solo informativo). */
+  guestPaeseNascitaIso?: string;
+  /** Città dell'ospite: Comune della Sede dello straniero nella fattura elettronica. */
+  guestCitta?: string;
   guestAddress?: string;
   guestPhone?: string;
   /** Email ospite, più indirizzi separati da ; */
@@ -263,6 +273,24 @@ export async function getBookings(params: {
   return get<BookingPage>(query ? `/bookings?${query}` : '/bookings');
 }
 
+/** Riga dell'elenco "Stranieri senza paese": suggerimento dal vecchio campo nazione, mai applicato da solo. */
+export interface PaeseMancante {
+  bookingId: number;
+  externalBookingId?: string;
+  guestName: string;
+  checkinDate: string;
+  /** Valore del vecchio campo nazione (es. 100000209, 999999999). */
+  guestCountry?: string;
+  suggerimentoIso?: string;
+  suggerimentoNome?: string;
+  origineSuggerimento?: string;
+}
+
+/** Ospiti stranieri senza paese ISO (invio SDI bloccato). Sola lettura. */
+export async function getPaeseMancante(): Promise<PaeseMancante[]> {
+  return get<PaeseMancante[]>('/bookings/paese-mancante');
+}
+
 export async function getBookingById(id: number): Promise<BookingDetail> {
   return get<BookingDetail>(`/bookings/${id}`);
 }
@@ -290,6 +318,8 @@ export interface BookingCreateRequest {
   guestDocType?: string;
   guestDocNumber?: string;
   guestCountry?: string;
+  /** Paese ISO 3166-1 alpha-2, facoltativo. */
+  guestPaeseIso?: string;
   guestAddress?: string;
   guestPhone?: string;
   /** Più indirizzi separati da ; */
@@ -311,7 +341,11 @@ export interface GuestUpdateRequest {
   guestDocType?: string;
   guestDocNumber?: string;
   guestCountry?: string;
+  /** Paese ISO: stringa vuota = rimuovi, assente = invariato. */
+  guestPaeseIso?: string;
   guestAddress?: string;
+  /** Città: stringa vuota o senza lettere (es. ".") = rimuovi, assente = invariata. */
+  guestCitta?: string;
   guestPhone?: string;
   /** Più indirizzi separati da ; — stringa vuota = rimuovi, assente = invariata. */
   guestEmail?: string;

@@ -548,6 +548,14 @@ CREATE TABLE booking (
     guest_doc_type                  VARCHAR(30),
     guest_doc_number                VARCHAR(30),
     guest_country                   VARCHAR(50),
+    -- Paese ISO 3166-1 alpha-2 dell'ospite (migration 040, lookup nazione.iso2 senza FK).
+    -- NULL = non indicato: per un ospite estero blocca l'invio SDI.
+    guest_paese_iso                 CHAR(2),
+    -- Paese di nascita ISO (migration 041, colonna "Nazione" del file ospiti): solo informativo,
+    -- non incide su guest_country, paese della fattura, blocco SDI e CF.
+    guest_paese_nascita_iso         CHAR(2),
+    -- Città dell'ospite (migration 041): Comune della Sede del cessionario straniero nell'XML SDI.
+    guest_citta                     VARCHAR(100),
     -- Recapiti ospite (migration 013), mappabili dal file ospiti in import
     guest_address                   VARCHAR(200),
     guest_phone                     VARCHAR(30),
@@ -1375,3 +1383,32 @@ CREATE INDEX IF NOT EXISTS idx_comune_nome
 
 CREATE INDEX IF NOT EXISTS idx_comune_belfiore
     ON comune_italiano (codice_belfiore);
+
+-- ============================================================
+-- NAZIONE (migration 040)
+-- Paesi esteri ISTAT (stati, territori, storici) con ISO 3166-1 alpha-2 e alias per l'import.
+-- Seed generato da docs/db/scripts/genera_040_nazione.py dal CSV ISTAT
+-- "Storico Paesi esteri" (docs/import): 262 righe, 253 attive.
+-- codice_9 = '100000' + codice_istat per tutte le righe (migration 041; la 040 lo dava solo
+-- all'Italia). iso2 nullable e non univoco (CS su due storici; Kosovo e Sark attivi senza iso2).
+-- Alias aggiunti dai valori reali degli export con migration incrementali (042: 'Corea (Rep.)' → 320).
+-- ============================================================
+CREATE TABLE IF NOT EXISTS nazione (
+    id            SERIAL       PRIMARY KEY,
+    codice_istat  CHAR(3)      NOT NULL UNIQUE,
+    codice_9      CHAR(9)      UNIQUE,
+    iso2          CHAR(2),
+    nome_it       VARCHAR(100) NOT NULL,
+    nome_en       VARCHAR(100) NOT NULL,
+    belfiore      CHAR(4),                     -- colonna 'Codice AT' del CSV
+    tipo          VARCHAR(30)  NOT NULL,       -- colonna 'Tipo Paese'
+    attivo        BOOLEAN      NOT NULL DEFAULT TRUE,   -- FALSE per 'Stato storico'/'Territorio storico'
+    alias         TEXT[]       NOT NULL DEFAULT '{}',
+    created_at    TIMESTAMP    NOT NULL DEFAULT NOW(),
+    updated_at    TIMESTAMP    NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_nazione_iso2_attivi ON nazione (iso2) WHERE attivo AND iso2 IS NOT NULL;
+
+CREATE TRIGGER trg_nazione_updated_at BEFORE UPDATE ON nazione
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();

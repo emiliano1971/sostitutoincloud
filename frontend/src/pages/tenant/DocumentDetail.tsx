@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { useParams, useNavigate, useLocation } from 'react-router-dom';
+import { useParams, useNavigate, useLocation, Link } from 'react-router-dom';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -18,7 +18,9 @@ import EliminaDocumento from '@/components/document/EliminaDocumento';
 import AnnullaInvioManuale from '@/components/document/AnnullaInvioManuale';
 import CambiaDataDocumento from '@/components/document/CambiaDataDocumento';
 import SdiDisabilitatoTooltip from '@/components/document/SdiDisabilitatoTooltip';
+import EsitoSdiDocumento from '@/components/document/EsitoSdiDocumento';
 import { useSdiAbilitato } from '@/hooks/useSdiAbilitato';
+import { useAuth } from '@/contexts/AuthContext';
 import { ToastAction } from '@/components/ui/toast';
 import { useToast } from '@/hooks/use-toast';
 import { labelTipoDocumento } from '@/lib/statiLabels';
@@ -103,6 +105,9 @@ const DocumentDetail = () => {
   // tooltip; finché il flag non è noto (null) sono disabilitati senza tooltip. Se la lettura
   // fallisce il hook restituisce true e decide il backend.
   const sdiAbilitato = useSdiAbilitato();
+  // Applica / carica esito SDI: solo tenant_admin, come l'elaborazione globale delle risposte
+  const { user } = useAuth();
+  const isTenantAdmin = user?.role === 'tenant_admin';
   const sdiDisabilitato = sdiAbilitato === false;
   const sdiNonPronto = sdiAbilitato !== true;
   const [isScaricandoXml, setIsScaricandoXml] = useState(false);
@@ -222,7 +227,7 @@ const DocumentDetail = () => {
 
   // "Invia SDI" / "Riprova": apre solo la conferma, l'invio parte da "Invia" nel dialog
   const apriConfermaSdi = (modo: 'invia' | 'riprova') => {
-    if (sdiNonPronto || isSendingSdi) return;
+    if (sdiNonPronto || isSendingSdi || doc?.sdiBloccoMotivo) return;
     setConfermaSdi(modo);
   };
 
@@ -260,7 +265,10 @@ const DocumentDetail = () => {
     if (!doc) return;
     setIsScaricandoXml(true);
     try {
-      await downloadXmlRuntime(doc.id);
+      const avviso = await downloadXmlRuntime(doc.id);
+      if (avviso) {
+        toast({ title: 'XML scaricato, ma lo SDI lo scarterebbe', description: avviso, variant: 'destructive' });
+      }
     } catch (err) {
       toast({
         title: 'Errore download XML',
@@ -753,6 +761,20 @@ const DocumentDetail = () => {
         <Card>
           <CardHeader><CardTitle className="text-sm flex items-center gap-2"><Send className="h-4 w-4" /> Trasmissione SDI</CardTitle></CardHeader>
           <CardContent className="space-y-3 text-sm">
+            {/* Dati dell'ospite che lo SDI scarterebbe (paese, codice fiscale): invio bloccato */}
+            {doc.sdiBloccoMotivo && (
+              <div className="rounded-md border border-destructive/20 bg-destructive/5 px-3 py-2 text-xs text-destructive space-y-1">
+                <div className="flex items-start gap-1.5">
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                  <span><span className="font-medium">Invio bloccato:</span> {doc.sdiBloccoMotivo}</span>
+                </div>
+                {doc.fkBookingId && (
+                  <Link to={`/bookings/${doc.fkBookingId}`} className="inline-block underline hover:no-underline">
+                    Apri la prenotazione {doc.externalBookingId ?? ''}
+                  </Link>
+                )}
+              </div>
+            )}
             {sdiTrasmesso ? (
               <>
                 <div className="flex flex-wrap items-center gap-2">
@@ -822,9 +844,20 @@ const DocumentDetail = () => {
                   )}
                 </div>
 
+                {/* Esito SDI del solo documento: notifiche trovate, applica, carica */}
+                {doc.sdiProgressivo && (
+                  <EsitoSdiDocumento
+                    documentId={doc.id}
+                    puoModificare={isTenantAdmin}
+                    sdiDisabilitato={sdiDisabilitato}
+                    onApplicato={async () => setDoc(await getDocumentById(doc.id))}
+                  />
+                )}
+
                 {puoRiprovareSdi && (
-                  <SdiDisabilitatoTooltip disabilitato={sdiDisabilitato}>
-                    <Button variant="outline" size="sm" className="gap-2" onClick={() => apriConfermaSdi('riprova')} disabled={isSendingSdi || sdiNonPronto}>
+                  <SdiDisabilitatoTooltip disabilitato={sdiDisabilitato || !!doc.sdiBloccoMotivo}
+                    messaggio={sdiDisabilitato ? undefined : doc.sdiBloccoMotivo}>
+                    <Button variant="outline" size="sm" className="gap-2" onClick={() => apriConfermaSdi('riprova')} disabled={isSendingSdi || sdiNonPronto || !!doc.sdiBloccoMotivo}>
                       {isSendingSdi ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
                       Riprova
                     </Button>
@@ -916,10 +949,14 @@ const DocumentDetail = () => {
           </Button>
         )}
         {puoMarcareManuale && (
-          <Button variant="outline" size="sm" className="gap-1 self-center" onClick={() => setConfermaManuale(true)} disabled={isMarcandoManuale}>
-            {isMarcandoManuale ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />}
-            Inviata manualmente
-          </Button>
+          // Con un blocco SDI (dati ospite) la marcatura è rifiutata anche dal backend
+          <SdiDisabilitatoTooltip disabilitato={!!doc.sdiBloccoMotivo} messaggio={doc.sdiBloccoMotivo}>
+            <Button variant="outline" size="sm" className="gap-1 self-center" onClick={() => setConfermaManuale(true)}
+              disabled={isMarcandoManuale || !!doc.sdiBloccoMotivo}>
+              {isMarcandoManuale ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />}
+              Inviata manualmente
+            </Button>
+          </SdiDisabilitatoTooltip>
         )}
         {puoAnnullareInvioManuale && (
           <AnnullaInvioManuale
@@ -988,8 +1025,9 @@ const DocumentDetail = () => {
           </AlertDialogContent>
         </AlertDialog>
         {puoInviareSdi && (
-          <SdiDisabilitatoTooltip disabilitato={sdiDisabilitato}>
-            <Button variant="outline" className="gap-2" onClick={() => apriConfermaSdi('invia')} disabled={isSendingSdi || sdiNonPronto}>
+          <SdiDisabilitatoTooltip disabilitato={sdiDisabilitato || !!doc.sdiBloccoMotivo}
+            messaggio={sdiDisabilitato ? undefined : doc.sdiBloccoMotivo}>
+            <Button variant="outline" className="gap-2" onClick={() => apriConfermaSdi('invia')} disabled={isSendingSdi || sdiNonPronto || !!doc.sdiBloccoMotivo}>
               {isSendingSdi
                 ? <Loader2 className="h-4 w-4 animate-spin" />
                 : <Send className="h-4 w-4" />}

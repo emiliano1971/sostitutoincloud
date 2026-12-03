@@ -84,6 +84,7 @@ public class FiscalDocumentService {
     private final VociFatturaPmService vociFatturaPmService;
     private final FiscalDocumentRigaNdcDAO rigaNdcDAO;
     private final TenantSettingsService tenantSettingsService;
+    private final SdiXmlService sdiXmlService;
 
     // Limite di sicurezza sul parametro size della lista documenti
     private static final int MAX_PAGE_SIZE = 1000;
@@ -104,7 +105,9 @@ public class FiscalDocumentService {
                                   SettlementDAO settlementDAO,
                                   VociFatturaPmService vociFatturaPmService,
                                   FiscalDocumentRigaNdcDAO rigaNdcDAO,
-                                  TenantSettingsService tenantSettingsService) {
+                                  TenantSettingsService tenantSettingsService,
+                                  SdiXmlService sdiXmlService) {
+        this.sdiXmlService = sdiXmlService;
         this.tenantSettingsService = tenantSettingsService;
         this.vociFatturaPmService = vociFatturaPmService;
         this.rigaNdcDAO = rigaNdcDAO;
@@ -689,6 +692,17 @@ public class FiscalDocumentService {
         return MESI_BREVI[mese - 1] + " " + period.substring(0, 4);
     }
 
+    /** Stati in cui la fattura/NDC è già trasmessa o non trasmissibile: nessun motivo di blocco. */
+    private static final Set<String> STATI_SENZA_BLOCCO_SDI = Set.of("sent_sdi", "accepted", "annullata");
+
+    /** Motivo del blocco SDI per fattura/NDC non ancora trasmessa (SdiXmlService.motivoBloccoInvio). */
+    private String sdiBloccoMotivo(TipoDocumento tipo, StatoDocumento stato, Booking booking) {
+        if (tipo == null || booking == null) return null;
+        if (!"fattura".equals(tipo.getCodice()) && !"nota_credito".equals(tipo.getCodice())) return null;
+        if (stato != null && STATI_SENZA_BLOCCO_SDI.contains(stato.getCodice())) return null;
+        return sdiXmlService.motivoBloccoInvio(booking);
+    }
+
     public Optional<DocumentDetailDTO> findById(Integer tenantId, Integer documentId) {
         Optional<FiscalDocument> opt = fiscalDocumentDAO.findById(documentId);
         if (opt.isEmpty() || !tenantId.equals(opt.get().getFkTenantId())) {
@@ -741,6 +755,7 @@ public class FiscalDocumentService {
                 .sdiFilePath(doc.getSdiFilePath())
                 .sdiSentAt(doc.getSdiSentAt())
                 .sdiErrorMsg(doc.getSdiErrorMsg())
+                .sdiBloccoMotivo(sdiBloccoMotivo(tipo, stato, booking))
                 .emailInviataAt(doc.getEmailInviataAt())
                 .emailInviataA(doc.getEmailInviataA())
                 .sdiManualeAnnullatoAt(doc.getSdiManualeAnnullatoAt())

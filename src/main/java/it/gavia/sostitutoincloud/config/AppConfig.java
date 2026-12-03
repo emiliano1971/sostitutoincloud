@@ -41,7 +41,8 @@ public class AppConfig {
         config.setAllowedHeaders(List.of("*"));
         // Intestazioni leggibili dal frontend su origine diversa (Vite :5173): nome file dei
         // download e riepilogo delle azioni massive sui documenti
-        config.setExposedHeaders(List.of("Content-Disposition", "X-Batch-Inclusi", "X-Batch-Marcati", "X-Batch-Scartati"));
+        config.setExposedHeaders(List.of("Content-Disposition", "X-Batch-Inclusi", "X-Batch-Marcati", "X-Batch-Scartati",
+                "X-Batch-Avvisi", "X-Sdi-Avviso"));
         config.setAllowCredentials(true);
 
         UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();

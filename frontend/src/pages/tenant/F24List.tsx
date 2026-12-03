@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, type MouseEvent } from 'react';
 import { Badge } from '@/components/ui/badge';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Card, CardContent } from '@/components/ui/card';
@@ -12,7 +12,7 @@ import {
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { Eye, CheckCircle2, Loader2, AlertCircle, Plus, Info, X, RefreshCw, Filter, Download, Printer } from 'lucide-react';
-import { useSearchParams, useNavigate } from 'react-router-dom';
+import { useSearchParams, Link } from 'react-router-dom';
 import { useToast } from '@/hooks/use-toast';
 import {
   getF24List, generaF24, getF24Detail, marcaF24Pagato, ricalcolaF24, downloadF24Pdf, applicaCrediti,
@@ -45,7 +45,6 @@ const fmtPeriodo = (mese: number, anno: number) => `${String(mese).padStart(2, '
 
 const F24List = () => {
   const { toast } = useToast();
-  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   // Arrivo da un documento fiscale: l'owner è passato come query param.
   // I modelli F24 aggregano le ritenute di TUTTI i proprietari del periodo,
@@ -464,10 +463,7 @@ const F24List = () => {
               <RitenuteTable
                 ritenute={risultato.ritenute}
                 periodoF24={{ mese: risultato.periodoMese, anno: risultato.periodoAnno }}
-                onApriBooking={(bookingId) => {
-                  closeGenera(false);
-                  navigate(`/bookings/${bookingId}`);
-                }}
+                onApriLink={() => closeGenera(false)}
               />
 
               {(risultato.crediti?.length ?? 0) > 0 && (
@@ -522,10 +518,7 @@ const F24List = () => {
             <RitenuteTable
               ritenute={dettaglio.ritenute}
               periodoF24={{ mese: dettaglio.periodoMese, anno: dettaglio.periodoAnno }}
-              onApriBooking={(bookingId) => {
-                setDettaglioOpen(false);
-                navigate(`/bookings/${bookingId}`);
-              }}
+              onApriLink={() => setDettaglioOpen(false)}
             />
           )}
           {dettaglio && creditiModificabili(dettaglio) && (dettaglio.crediti?.length ?? 0) > 0 && (
@@ -684,18 +677,32 @@ const isArretrato = (
 ) => r.periodoMese != null && r.periodoAnno != null
   && (r.periodoMese !== periodoF24.mese || r.periodoAnno !== periodoF24.anno);
 
+/** Stesso stile dei link della colonna "Ricevuta" di SettlementDetail (copia locale). */
+const LINK_CLASS = 'hover:underline rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
+
+/**
+ * Click su un link della tabella: non risale alla riga e, se apre nella stessa scheda, chiude
+ * prima il dialog (altrimenti Radix può lasciare il body bloccato). Ctrl/Cmd/Shift o tasto
+ * centrale aprono altrove: il dialog resta aperto.
+ */
+const clickLink = (e: MouseEvent, onApriLink: () => void) => {
+  e.stopPropagation();
+  if (e.button === 0 && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey) onApriLink();
+};
+
 const RitenuteTable = ({
-  ritenute, periodoF24, onApriBooking,
+  ritenute, periodoF24, onApriLink,
 }: {
   ritenute: F24GenerazioneResult['ritenute'];
   periodoF24: { mese: number; anno: number };
-  onApriBooking: (bookingId: number) => void;
+  /** Chiamata prima di navigare nella stessa scheda (chiude il dialog). */
+  onApriLink: () => void;
 }) => (
   <div className="max-h-96 overflow-x-auto overflow-y-auto">
     <Table className="min-w-[1000px]">
       <TableHeader>
         <TableRow>
-          <TableHead className="whitespace-nowrap">Prenotazione</TableHead>
+          <TableHead className="whitespace-nowrap">Ricevuta</TableHead>
           <TableHead className="whitespace-nowrap">Ospite</TableHead>
           <TableHead className="whitespace-nowrap">Immobile</TableHead>
           <TableHead className="whitespace-nowrap">Proprietario</TableHead>
@@ -705,23 +712,60 @@ const RitenuteTable = ({
           <TableHead className="text-right whitespace-nowrap">Canone €</TableHead>
           <TableHead className="text-right whitespace-nowrap">Aliq. %</TableHead>
           <TableHead className="text-right whitespace-nowrap">Ritenuta €</TableHead>
-          <TableHead className="whitespace-nowrap">Documento</TableHead>
         </TableRow>
       </TableHeader>
       <TableBody>
         {ritenute.map(r => (
           <TableRow key={r.id}>
-            <TableCell className="font-mono text-xs">
+            <TableCell className="whitespace-nowrap">
+              {/* Numero ricevuta (link al documento), eventuale NDC collegata e sotto il codice
+                  prenotazione (link al booking). Link veri: focus con Tab e apertura con Invio. */}
+              {r.ricevutaId && r.ricevutaNumber ? (
+                <span className="flex items-center gap-1.5">
+                  <Link
+                    to={`/documents/${r.ricevutaId}`}
+                    className={LINK_CLASS + ' font-mono text-sm'}
+                    onClick={e => clickLink(e, onApriLink)}
+                  >
+                    {r.ricevutaNumber}
+                  </Link>
+                  {r.ricevutaAnnullata && (
+                    <Badge variant="outline" className="text-xs font-normal text-destructive border-destructive/40">
+                      annullata
+                    </Badge>
+                  )}
+                </span>
+              ) : (
+                <span className="flex items-center gap-2">
+                  <span className="text-muted-foreground">—</span>
+                  <Badge variant="outline" className="text-xs font-normal text-warning border-warning/40">
+                    Senza ricevuta
+                  </Badge>
+                </span>
+              )}
+              {r.ndcId && r.ndcNumber && (
+                <span className="block text-xs text-muted-foreground">
+                  NDC{' '}
+                  <Link
+                    to={`/documents/${r.ndcId}`}
+                    className={LINK_CLASS + ' font-mono'}
+                    onClick={e => clickLink(e, onApriLink)}
+                  >
+                    {r.ndcNumber}
+                  </Link>
+                </span>
+              )}
               {r.bookingId ? (
-                <button
-                  type="button"
-                  className="text-primary hover:underline"
-                  title="Apri la prenotazione"
-                  onClick={() => onApriBooking(r.bookingId!)}
+                <Link
+                  to={`/bookings/${r.bookingId}`}
+                  className={LINK_CLASS + ' block w-fit font-mono text-xs text-muted-foreground'}
+                  onClick={e => clickLink(e, onApriLink)}
                 >
                   {r.bookingExternalId ?? `#${r.bookingId}`}
-                </button>
-              ) : (r.bookingExternalId ?? '—')}
+                </Link>
+              ) : (
+                <span className="block font-mono text-xs text-muted-foreground">{r.bookingExternalId ?? '—'}</span>
+              )}
             </TableCell>
             <TableCell className="text-sm">{r.guestName ?? '—'}</TableCell>
             <TableCell className="text-sm">{r.propertyName ?? '—'}</TableCell>
@@ -738,7 +782,6 @@ const RitenuteTable = ({
             <TableCell className="text-right">{fmtEuro(r.canoneLocazione)}</TableCell>
             <TableCell className="text-right">{r.aliquotaRitenuta}</TableCell>
             <TableCell className="text-right font-medium">{fmtEuro(r.ritenutaAmount)}</TableCell>
-            <TableCell className="font-mono text-xs">{r.documentNumber ?? '—'}</TableCell>
           </TableRow>
         ))}
       </TableBody>
@@ -751,24 +794,38 @@ const RitenuteTable = ({
  * portal di Radix, quindi nasconderlo via @media print sulla pagina non funziona.
  * Stesso approccio già usato per l'anteprima del modello F24.
  */
+/** Escape HTML per i valori inseriti nelle stringhe di stampa; null/undefined → "—". */
+const escHtml = (v: unknown) => String(v ?? '—')
+  .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+
+/**
+ * Cella "Ricevuta" della stampa, allineata a RitenuteTable ma senza link: numero ricevuta
+ * (+ "(annullata)") e NDC su una riga ciascuno senza a capo, sotto il codice prenotazione.
+ */
+const cellaRicevutaStampa = (r: F24GenerazioneResult['ritenute'][number]) => `
+      <td class="ric">
+        <div class="nowrap mono">${r.ricevutaNumber ? escHtml(r.ricevutaNumber) : '—'}${
+          r.ricevutaNumber && r.ricevutaAnnullata ? ' <span class="ann">(annullata)</span>' : ''}</div>${
+        r.ndcNumber ? `
+        <div class="nowrap small">NDC <span class="mono">${escHtml(r.ndcNumber)}</span></div>` : ''}
+        <div class="small grey mono codice">${escHtml(r.bookingExternalId)}</div>
+      </td>`;
+
 const stampaDettaglioF24 = (d: F24GenerazioneResult) => {
-  const periodo = fmtPeriodo(d.periodoMese, d.periodoAnno);
-  const esc = (v: unknown) => String(v ?? '—')
-    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const periodo = escHtml(fmtPeriodo(d.periodoMese, d.periodoAnno));
   const righe = d.ritenute.map(r => `
-    <tr>
-      <td class="mono">${esc(r.bookingExternalId)}</td>
-      <td>${esc(r.guestName)}</td>
-      <td>${esc(r.propertyName)}</td>
-      <td>${esc(r.ownerName)}</td>
-      <td>${esc(r.checkinDate)}</td>
-      <td>${esc(r.checkoutDate)}</td>
-      <td>${r.periodoMese != null && r.periodoAnno != null ? fmtPeriodo(r.periodoMese, r.periodoAnno) : '—'}${
+    <tr>${cellaRicevutaStampa(r)}
+      <td>${escHtml(r.guestName)}</td>
+      <td>${escHtml(r.propertyName)}</td>
+      <td>${escHtml(r.ownerName)}</td>
+      <td>${escHtml(r.checkinDate)}</td>
+      <td>${escHtml(r.checkoutDate)}</td>
+      <td>${escHtml(r.periodoMese != null && r.periodoAnno != null ? fmtPeriodo(r.periodoMese, r.periodoAnno) : null)}${
         isArretrato(r, { mese: d.periodoMese, anno: d.periodoAnno }) ? ' <span class="arr">arretrato</span>' : ''}</td>
-      <td class="num">${esc(fmtEuro(r.canoneLocazione))}</td>
-      <td class="num">${esc(r.aliquotaRitenuta)}</td>
-      <td class="num bold">${esc(fmtEuro(r.ritenutaAmount))}</td>
-      <td class="mono">${esc(r.documentNumber)}</td>
+      <td class="num">${escHtml(fmtEuro(r.canoneLocazione))}</td>
+      <td class="num">${escHtml(r.aliquotaRitenuta)}</td>
+      <td class="num bold">${escHtml(fmtEuro(r.ritenutaAmount))}</td>
     </tr>`).join('');
 
   const win = window.open('', '_blank');
@@ -787,18 +844,23 @@ const stampaDettaglioF24 = (d: F24GenerazioneResult) => {
     .bold { font-weight: bold; }
     .arr { background: #fef3c7; color: #92400e; padding: 1px 5px; border-radius: 3px; font-size: 9px; }
     tfoot td { background: #e8edf3; font-weight: bold; }
+    .nowrap { white-space: nowrap; }
+    .small { font-size: 9px; }
+    .grey { color: #666; }
+    .ann { color: #b91c1c; }
+    .ric .codice { word-break: break-all; }
     @media print { body { margin: 0; } }
   </style></head><body>
     <h1>Dettaglio F24 — periodo ${periodo}</h1>
-    <div class="sub">${d.numeroRitenute} ritenute — totale ${fmtEuro(d.totaleRitenute)} — stato ${esc(statusLabels[d.stato] ?? d.stato)}</div>
+    <div class="sub">${escHtml(d.numeroRitenute)} ritenute — totale ${escHtml(fmtEuro(d.totaleRitenute))} — stato ${escHtml(statusLabels[d.stato] ?? d.stato)}</div>
     <table>
       <thead><tr>
-        <th>Prenotazione</th><th>Ospite</th><th>Immobile</th><th>Proprietario</th>
+        <th>Ricevuta</th><th>Ospite</th><th>Immobile</th><th>Proprietario</th>
         <th>Check-in</th><th>Check-out</th><th>Periodo</th>
-        <th class="num">Canone €</th><th class="num">Aliq. %</th><th class="num">Ritenuta €</th><th>Documento</th>
+        <th class="num">Canone €</th><th class="num">Aliq. %</th><th class="num">Ritenuta €</th>
       </tr></thead>
       <tbody>${righe}</tbody>
-      <tfoot><tr><td colspan="9">TOTALE</td><td class="num">${fmtEuro(d.totaleRitenute)}</td><td></td></tr></tfoot>
+      <tfoot><tr><td colspan="9">TOTALE</td><td class="num">${escHtml(fmtEuro(d.totaleRitenute))}</td></tr></tfoot>
     </table>
   </body></html>`);
   win.document.close();

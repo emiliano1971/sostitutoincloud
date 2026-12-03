@@ -130,6 +130,11 @@ public class WithholdingLedgerDAO {
                     .ritenutaAmount(rs.getBigDecimal("ritenuta_amount"))
                     .stato(rs.getString("stato"))
                     .fkF24RecordId(rs.getObject("fk_f24_record_id", Integer.class))
+                    .ricevutaId(rs.getObject("ricevuta_id", Integer.class))
+                    .ricevutaNumber(rs.getString("ricevuta_number"))
+                    .ricevutaAnnullata(rs.getObject("ricevuta_annullata", Boolean.class))
+                    .ndcId(rs.getObject("ndc_id", Integer.class))
+                    .ndcNumber(rs.getString("ndc_number"))
                     .build();
 
     private String loadSql(String classpath) {

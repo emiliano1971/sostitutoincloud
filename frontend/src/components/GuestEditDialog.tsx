@@ -6,6 +6,7 @@ import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Loader2, Calculator, AlertCircle, Globe } from 'lucide-react';
 import ComuneAutocomplete from '@/components/ComuneAutocomplete';
+import PaeseSelect, { campiPaese, useNazioniEstere, valoreIniziale, PREFISSO_SENZA_ISO } from '@/components/PaeseSelect';
 import { toast } from '@/hooks/use-toast';
 import {
   updateBookingGuest, calcolaCodiceFiscale, generaCfEstero,
@@ -22,6 +23,8 @@ interface GuestData {
   guestDocType?: string;
   guestDocNumber?: string;
   guestCountry?: string;
+  guestPaeseIso?: string;
+  guestCitta?: string;
   guestAddress?: string;
   guestPhone?: string;
   guestEmail?: string;
@@ -46,6 +49,7 @@ const GuestEditDialog = ({ bookingId, guest, open, onClose, onSaved }: GuestEdit
   const [docType, setDocType] = useState(guest.guestDocType ?? '');
   const [docNumber, setDocNumber] = useState(guest.guestDocNumber ?? '');
   const [indirizzo, setIndirizzo] = useState(guest.guestAddress ?? '');
+  const [citta, setCitta] = useState(guest.guestCitta ?? '');
   const [telefono, setTelefono] = useState(guest.guestPhone ?? '');
   const [email, setEmail] = useState(guest.guestEmail ?? '');
   // Considera straniero tutto ciò che non è esplicitamente Italia (100000100)
@@ -55,6 +59,12 @@ const GuestEditDialog = ({ bookingId, guest, open, onClose, onSaved }: GuestEdit
 
   const [nazione, setNazione] = useState<'100000100' | '999999999'>(
     isItalia(guest.guestCountry) ? '100000100' : '999999999');
+  // Paese dell'ospite straniero (ISO, oppure "istat:NNN" per i paesi senza ISO). Finché
+  // l'utente non sceglie vale quello salvato, calcolato quando la lookup è caricata.
+  const nazioniEstere = useNazioniEstere();
+  const [paeseScelto, setPaeseScelto] = useState<string | null>(null);
+  const paese = paeseScelto ?? valoreIniziale(nazioniEstere,
+    guest.guestPaeseIso === 'IT' ? undefined : guest.guestPaeseIso, guest.guestCountry);
   const [taxCode, setTaxCode] = useState(guest.guestTaxCode ?? '');
   const [calcolando, setCalcolando] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -100,6 +110,12 @@ const GuestEditDialog = ({ bookingId, guest, open, onClose, onSaved }: GuestEdit
     setError(null);
     setSaving(true);
     try {
+      // Paese: con Italia è IT; con Straniero l'ISO scelto, oppure "" e il nome del paese
+      // in guestCountry per i paesi senza ISO (Kosovo, Sark).
+      const italia = nazione === '100000100';
+      const { guestPaeseIso, nomeSenzaIso } = italia ? { guestPaeseIso: 'IT', nomeSenzaIso: undefined }
+        : campiPaese(nazioniEstere, paese);
+      const salvatoSenzaIso = valoreIniziale(nazioniEstere, undefined, guest.guestCountry).startsWith(PREFISSO_SENZA_ISO);
       const payload: GuestUpdateRequest = {
         guestName: guestName.trim(),
         guestTaxCode: taxCode || undefined,
@@ -113,11 +129,15 @@ const GuestEditDialog = ({ bookingId, guest, open, onClose, onSaved }: GuestEdit
         guestDocNumber: docNumber || undefined,
         // Se la scelta del select coincide già con la classificazione del valore salvato,
         // si conserva quello originale: un 100000219 non va appiattito sul generico 999999999.
-        guestCountry:
-          guest.guestCountry && isItalia(guest.guestCountry) === (nazione === '100000100')
+        guestCountry: nomeSenzaIso
+          ?? (guest.guestCountry && !salvatoSenzaIso && isItalia(guest.guestCountry) === italia
             ? guest.guestCountry
-            : nazione,
+            : nazione),
+        guestPaeseIso,
         guestAddress: indirizzo.trim() || undefined,
+        // Città: usata solo per lo straniero (Sede nella fattura elettronica). Stringa vuota =
+        // rimuovi; con "Italia" il campo è nascosto e il valore salvato resta invariato.
+        guestCitta: italia ? undefined : citta.trim(),
         guestPhone: telefono.trim() || undefined,
         // Stringa vuota (e non undefined): svuotare il campo rimuove l'email salvata.
         guestEmail: email.trim(),
@@ -157,6 +177,23 @@ const GuestEditDialog = ({ bookingId, guest, open, onClose, onSaved }: GuestEdit
               </SelectContent>
             </Select>
           </div>
+
+          {nazione === '999999999' && (
+            <div className="space-y-1">
+              <Label className="text-xs">Paese</Label>
+              <PaeseSelect nazioni={nazioniEstere} value={paese} onChange={setPaeseScelto} />
+            </div>
+          )}
+
+          {nazione === '999999999' && (
+            <div className="space-y-1">
+              <Label className="text-xs">Città</Label>
+              <Input value={citta} onChange={e => setCitta(e.target.value)} placeholder="Città dell'ospite" />
+              <p className="text-xs text-muted-foreground">
+                Comune della sede nella fattura elettronica; se manca si usa "N.D.".
+              </p>
+            </div>
+          )}
 
           {nazione === '100000100' && (
             <>

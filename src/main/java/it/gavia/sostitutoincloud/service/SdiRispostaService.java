@@ -1,13 +1,19 @@
 package it.gavia.sostitutoincloud.service;
 
+import it.gavia.sostitutoincloud.dao.AuditLogDAO;
 import it.gavia.sostitutoincloud.dao.FiscalDocumentDAO;
 import it.gavia.sostitutoincloud.dao.StatoDocumentoDAO;
 import it.gavia.sostitutoincloud.dto.sdi.SdiElaborazioneResultDTO;
+import it.gavia.sostitutoincloud.dto.sdi.SdiEsitoDocumentoDTO;
+import it.gavia.sostitutoincloud.dto.sdi.SdiNotificaDTO;
+import it.gavia.sostitutoincloud.model.AuditLog;
 import it.gavia.sostitutoincloud.model.FiscalDocument;
 import it.gavia.sostitutoincloud.model.StatoDocumento;
 import lombok.extern.log4j.Log4j2;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.multipart.MultipartFile;
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
 import org.w3c.dom.Node;
@@ -17,16 +23,22 @@ import org.xml.sax.InputSource;
 import javax.xml.XMLConstants;
 import javax.xml.parsers.DocumentBuilder;
 import javax.xml.parsers.DocumentBuilderFactory;
+import java.io.IOException;
 import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.NoSuchElementException;
 import java.util.Optional;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -44,6 +56,10 @@ import java.util.stream.Stream;
  * 'sent_sdi', es. esito tardivo dopo un "Riprova") vanno in elaborati/non_abbinati/: restando
  * in incoming/ verrebbero rielaborate, e contate come errore, a ogni esecuzione.
  *
+ * Due percorsi, con gli stessi pezzi (lettura {@link #leggiNotifica}, applicazione
+ * {@link #applicaNotifica}): l'elaborazione globale di incoming/ ({@link #elaboraRisposte}) e
+ * quella di un singolo documento ({@link #cercaNotifiche}, {@link #applica}, {@link #carica}).
+ *
  * La firma digitale NON viene verificata: è già validata dal tunnel SDI a monte.
  */
 @Service
@@ -54,6 +70,8 @@ public class SdiRispostaService {
     private static final Pattern NOME_RISPOSTA =
             Pattern.compile("^IT([A-Za-z0-9]+)_([A-Za-z0-9]+)_(RC|NS|MC|MT)_([A-Za-z0-9]+)\\.xml$",
                     Pattern.CASE_INSENSITIVE);
+    /** Nome file fattura nei dettagli dell'audit sdi.genera: "Generato XML SDI: IT{PIVA}_{PROG}.xml". */
+    private static final Pattern NOME_FATTURA_AUDIT = Pattern.compile("IT[A-Za-z0-9]+_([A-Za-z0-9]+)\\.xml");
 
     private static final String ESITO_CONSEGNA = "RC";
     private static final String ESITO_SCARTO = "NS";
@@ -61,6 +79,36 @@ public class SdiRispostaService {
     private static final String ESITO_METADATI = "MT";
     private static final String STATO_SENT_SDI = "sent_sdi";
     private static final String CARTELLA_NON_ABBINATI = "non_abbinati";
+    static final String CARTELLA_INCOMING = "incoming";
+    static final String CARTELLA_ELABORATI = "elaborati";
+    private static final String MOTIVO_NOME_NON_CONFORME = "nome file non conforme a IT{PIVA}_{PROG}_{ESITO}_{N}.xml";
+    /** Le notifiche reali sono di pochi KB: il limite multipart di Spring (1 MB) resta come rete. */
+    static final int MAX_NOTIFICA_BYTES = 256 * 1024;
+    /** Elemento radice atteso per ogni esito (controllo del file caricato a mano). */
+    private static final Map<String, String> RADICE_PER_ESITO = Map.of(
+            ESITO_CONSEGNA, "RicevutaConsegna",
+            ESITO_SCARTO, "NotificaScarto",
+            ESITO_MANCATA_CONSEGNA, "NotificaMancataConsegna",
+            ESITO_METADATI, "FileMetadati");
+
+    /** Notifica già presente (in incoming, non_abbinati o archivio): il caricamento non sovrascrive. */
+    public static class NotificaGiaPresenteException extends IllegalStateException {
+        public NotificaGiaPresenteException(String msg) {
+            super(msg);
+        }
+    }
+
+    /**
+     * Notifica letta dal file, senza scritture. {@code motivoScarto} valorizzato = non leggibile
+     * o non conforme (nome, XML, NomeFile): finisce in non_abbinati nell'elaborazione globale.
+     */
+    record NotificaSdi(Path file, String nome, String esito, String nomeFileFattura, String progressivo,
+                       String pivaFattura, String identificativoSdi, String dataRicezione,
+                       String dataConsegna, List<SdiNotificaDTO.Errore> errori, String motivoScarto) {
+        boolean leggibile() {
+            return motivoScarto == null;
+        }
+    }
 
     @Value("${app.storage.sdi-incoming-path}")
     private String sdiIncomingPath;
@@ -74,13 +122,19 @@ public class SdiRispostaService {
     private final FiscalDocumentDAO fiscalDocumentDAO;
     private final StatoDocumentoDAO statoDocumentoDAO;
     private final AuditService auditService;
+    private final AuditLogDAO auditLogDAO;
+    private final SdiXmlService sdiXmlService;
 
     public SdiRispostaService(FiscalDocumentDAO fiscalDocumentDAO, StatoDocumentoDAO statoDocumentoDAO,
-                              AuditService auditService) {
+                              AuditService auditService, AuditLogDAO auditLogDAO, SdiXmlService sdiXmlService) {
         this.fiscalDocumentDAO = fiscalDocumentDAO;
         this.statoDocumentoDAO = statoDocumentoDAO;
         this.auditService = auditService;
+        this.auditLogDAO = auditLogDAO;
+        this.sdiXmlService = sdiXmlService;
     }
+
+    // ────────────────────────────── elaborazione globale ──────────────────────────────
 
     /**
      * @param tenantPiva identificativo fiscale del tenant (P.IVA o, in mancanza, codice
@@ -126,49 +180,21 @@ public class SdiRispostaService {
                 continue;
             }
 
-            Matcher m = NOME_RISPOSTA.matcher(nomeRisposta);
-            if (!m.matches()) {
-                String motivo = "nome file non conforme a IT{PIVA}_{PROG}_{ESITO}_{N}.xml";
-                dettagli.add(nomeRisposta + ": " + motivo + ", spostato in " + CARTELLA_NON_ABBINATI);
-                spostaInNonAbbinati(file, motivo);
-                errori++;
-                continue;
-            }
-            String esito = m.group(3).toUpperCase(Locale.ITALY);
-
-            Document doc;
-            try {
-                doc = parse(file);
-            } catch (Exception e) {
-                String motivo = "XML illeggibile: " + e.getMessage();
-                dettagli.add(nomeRisposta + ": " + motivo);
-                spostaInNonAbbinati(file, motivo);
+            NotificaSdi n = leggiNotifica(file);
+            if (!n.leggibile()) {
+                dettagli.add(nomeRisposta + ": " + n.motivoScarto()
+                        + (MOTIVO_NOME_NON_CONFORME.equals(n.motivoScarto()) ? ", spostato in " + CARTELLA_NON_ABBINATI : ""));
+                spostaInNonAbbinati(file, n.motivoScarto());
                 errori++;
                 continue;
             }
 
             try {
-
-                // Il riferimento autorevole è il NomeFile della fattura contenuto nella
-                // risposta: il nome del file di risposta serve solo per l'esito.
-                String nomeFileFattura = testo(doc, "NomeFile");
-                if (nomeFileFattura == null || !nomeFileFattura.contains("_")) {
-                    String motivo = "elemento NomeFile assente o non valido";
-                    dettagli.add(nomeRisposta + ": " + motivo);
-                    spostaInNonAbbinati(file, motivo);
-                    errori++;
-                    continue;
-                }
-                String base = nomeFileFattura.replace(".xml", "").replace(".XML", "");
-                String[] parti = base.split("_");
-                String progFattura = parti.length > 1 ? parti[1] : null;
-                String pivaFattura = parti[0].length() > 2 ? parti[0].substring(2) : parti[0];
-
-                Optional<FiscalDocument> opt = progFattura != null
-                        ? fiscalDocumentDAO.findBySdiProgressivo(progFattura)
+                Optional<FiscalDocument> opt = n.progressivo() != null
+                        ? fiscalDocumentDAO.findBySdiProgressivo(n.progressivo())
                         : Optional.empty();
                 if (opt.isEmpty()) {
-                    String motivo = "nessun documento con progressivo " + progFattura;
+                    String motivo = "nessun documento con progressivo " + n.progressivo();
                     dettagli.add(nomeRisposta + ": " + motivo);
                     spostaInNonAbbinati(file, motivo);
                     errori++;
@@ -177,74 +203,28 @@ public class SdiRispostaService {
                 FiscalDocument fd = opt.get();
 
                 // Gli esiti che cambiano stato valgono solo per un documento in attesa di risposta
-                // ('sent_sdi'): altrimenti è un esito tardivo o duplicato (es. dopo un "Riprova").
-                // MT non cambia stato: si archivia sempre.
-                if (!ESITO_METADATI.equals(esito)) {
-                    String statoAttuale = statoDocumentoDAO.findById(fd.getFkStatoDocumentoId())
-                            .map(StatoDocumento::getCodice).orElse(null);
-                    if (!STATO_SENT_SDI.equals(statoAttuale)) {
-                        log.warn("SdiRispostaService - esito ignorato per documento {} in stato {}: "
-                                + "progressivo precedente a un Riprova", fd.getDocumentNumber(), statoAttuale);
-                        dettagli.add(nomeRisposta + ": esito ignorato, documento " + fd.getDocumentNumber()
-                                + " in stato " + statoAttuale);
-                        spostaInNonAbbinati(file, "documento " + fd.getDocumentNumber() + " in stato " + statoAttuale);
-                        errori++;
-                        continue;
-                    }
+                // ('sent_sdi'): altrimenti è un esito tardivo o duplicato. MT si archivia sempre.
+                String statoAttuale = statoCodice(fd);
+                if (!ESITO_METADATI.equals(n.esito()) && !STATO_SENT_SDI.equals(statoAttuale)) {
+                    log.warn("SdiRispostaService - esito ignorato per documento {} in stato {}: "
+                            + "progressivo precedente a un Riprova", fd.getDocumentNumber(), statoAttuale);
+                    dettagli.add(nomeRisposta + ": esito ignorato, documento " + fd.getDocumentNumber()
+                            + " in stato " + statoAttuale);
+                    spostaInNonAbbinati(file, "documento " + fd.getDocumentNumber() + " in stato " + statoAttuale);
+                    errori++;
+                    continue;
                 }
 
-                switch (esito) {
-                    case ESITO_CONSEGNA -> {
-                        String dataConsegna = testo(doc, "DataOraConsegna");
-                        fiscalDocumentDAO.updateSdiAccepted(fd.getId(), dataConsegna);
-                        accettati++;
-                        log.info("SdiRispostaService - RC: documento {} accettato (consegna {})",
-                                fd.getDocumentNumber(), dataConsegna);
-                    }
+                String msgScarto = applicaNotifica(n, fd);
+                switch (n.esito()) {
+                    case ESITO_CONSEGNA, ESITO_MANCATA_CONSEGNA -> accettati++;
                     case ESITO_SCARTO -> {
-                        String msg = estraiErrori(doc);
-                        fiscalDocumentDAO.updateSdiRejected(fd.getId(), tronca(msg));
                         scartati++;
-                        dettagli.add(fd.getDocumentNumber() + " scartata: " + msg);
-                        log.warn("SdiRispostaService - NS: documento {} scartato: {}",
-                                fd.getDocumentNumber(), msg);
+                        dettagli.add(fd.getDocumentNumber() + " scartata: " + msgScarto);
                     }
-                    case ESITO_MANCATA_CONSEGNA -> {
-                        // La fattura è emessa e valida: lo SDI l'ha messa nel cassetto fiscale del
-                        // destinatario (esito tipico per i privati, CodiceDestinatario 0000000).
-                        // Non è un errore: un nuovo invio creerebbe una seconda fattura.
-                        fiscalDocumentDAO.updateSdiAccepted(fd.getId(), null);
-                        accettati++;
-                        log.info("SdiRispostaService - MC per {}: fattura consegnata nel cassetto fiscale "
-                                + "del destinatario", fd.getDocumentNumber());
-                    }
-                    case ESITO_METADATI -> {
-                        metadati++;
-                        log.info("SdiRispostaService - MT ricevuto per {}", fd.getDocumentNumber());
-                    }
+                    case ESITO_METADATI -> metadati++;
                     default -> { /* il regex ammette solo i quattro esiti */ }
                 }
-
-                // IdentificativoSdI: figlio diretto della radice in RC, NS, MC e anche nei metadati
-                // MT (stesso valore del file trasmesso). Lo si salva a ogni esito abbinato.
-                String sdiId = testo(doc, "IdentificativoSdI");
-                if (sdiId != null && !sdiId.isBlank()) {
-                    String id = sdiId.length() > 50 ? sdiId.substring(0, 50) : sdiId;   // VARCHAR(50)
-                    fiscalDocumentDAO.updateSdiIdentifier(fd.getId(), id);
-                    log.info("SdiRispostaService - IdentificativoSdI={} salvato per documento {}",
-                            id, fd.getDocumentNumber());
-                }
-
-                // L'anno viene dalla data di emissione del documento, la stessa usata da
-                // SdiXmlService per l'archivio: risposta e fattura finiscono nella stessa cartella.
-                String anno = fd.getIssueDate() != null
-                        ? String.valueOf(fd.getIssueDate().getYear())
-                        : null;
-                archivia(file, nomeFileFattura, pivaFattura, anno, progFattura, esito, fd.getSdiFilePath());
-
-                auditService.log("sdi.risposta." + esito.toLowerCase(Locale.ITALY),
-                        "FiscalDocument", fd.getId(),
-                        "Ricevuto esito SDI " + esito + " per progressivo " + progFattura);
                 elaborati++;
             } catch (Exception e) {
                 log.error("SdiRispostaService - errore elaborazione {}", nomeRisposta, e);
@@ -258,13 +238,401 @@ public class SdiRispostaService {
         return build(elaborati, accettati, scartati, metadati, errori, dettagli);
     }
 
+    // ────────────────────────────── pezzi comuni ──────────────────────────────
+
+    /**
+     * Legge una notifica senza scritture: esito dal nome del file, progressivo e P.IVA dal
+     * NomeFile della fattura contenuto nell'XML (il riferimento autorevole), identificativo,
+     * date ed errori. Non lancia eccezioni: un file non conforme ha {@code motivoScarto}.
+     */
+    NotificaSdi leggiNotifica(Path file) {
+        String nome = file.getFileName().toString();
+        Matcher m = NOME_RISPOSTA.matcher(nome);
+        if (!m.matches()) {
+            return scartata(file, nome, null, MOTIVO_NOME_NON_CONFORME);
+        }
+        String esito = m.group(3).toUpperCase(Locale.ITALY);
+        Document doc;
+        try {
+            doc = parse(Files.readString(file, StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            return scartata(file, nome, esito, "XML illeggibile: " + e.getMessage());
+        }
+        return leggiDocumento(file, nome, esito, doc);
+    }
+
+    private NotificaSdi leggiDocumento(Path file, String nome, String esito, Document doc) {
+        String nomeFileFattura = testo(doc, "NomeFile");
+        if (nomeFileFattura == null || !nomeFileFattura.contains("_")) {
+            return scartata(file, nome, esito, "elemento NomeFile assente o non valido");
+        }
+        String base = nomeFileFattura.replace(".xml", "").replace(".XML", "");
+        String[] parti = base.split("_");
+        String progFattura = parti.length > 1 ? parti[1] : null;
+        String pivaFattura = parti[0].length() > 2 ? parti[0].substring(2) : parti[0];
+        return new NotificaSdi(file, nome, esito, nomeFileFattura, progFattura, pivaFattura,
+                testo(doc, "IdentificativoSdI"), testo(doc, "DataOraRicezione"), testo(doc, "DataOraConsegna"),
+                ESITO_SCARTO.equals(esito) ? listaErrori(doc) : List.of(), null);
+    }
+
+    private static NotificaSdi scartata(Path file, String nome, String esito, String motivo) {
+        return new NotificaSdi(file, nome, esito, null, null, null, null, null, null, List.of(), motivo);
+    }
+
+    /**
+     * Applica una notifica già abbinata al documento: stato (RC/MC → accepted, NS → rejected,
+     * MT nessuno), IdentificativoSdI, archiviazione e audit sdi.risposta.{esito}. Il chiamante
+     * ha già verificato lo stato 'sent_sdi' per gli esiti che lo cambiano.
+     *
+     * @return per NS il testo degli errori salvato su sdi_error_msg, altrimenti null
+     */
+    private String applicaNotifica(NotificaSdi n, FiscalDocument fd) throws IOException {
+        String msgScarto = null;
+        switch (n.esito()) {
+            case ESITO_CONSEGNA -> {
+                fiscalDocumentDAO.updateSdiAccepted(fd.getId(), n.dataConsegna());
+                log.info("SdiRispostaService - RC: documento {} accettato (consegna {})",
+                        fd.getDocumentNumber(), n.dataConsegna());
+            }
+            case ESITO_SCARTO -> {
+                msgScarto = testoErrori(n.errori());
+                fiscalDocumentDAO.updateSdiRejected(fd.getId(), tronca(msgScarto));
+                log.warn("SdiRispostaService - NS: documento {} scartato: {}", fd.getDocumentNumber(), msgScarto);
+            }
+            case ESITO_MANCATA_CONSEGNA -> {
+                // La fattura è emessa e valida: lo SDI l'ha messa nel cassetto fiscale del
+                // destinatario (esito tipico per i privati, CodiceDestinatario 0000000).
+                // Non è un errore: un nuovo invio creerebbe una seconda fattura.
+                fiscalDocumentDAO.updateSdiAccepted(fd.getId(), null);
+                log.info("SdiRispostaService - MC per {}: fattura consegnata nel cassetto fiscale "
+                        + "del destinatario", fd.getDocumentNumber());
+            }
+            case ESITO_METADATI -> log.info("SdiRispostaService - MT ricevuto per {}", fd.getDocumentNumber());
+            default -> { /* il regex ammette solo i quattro esiti */ }
+        }
+
+        // IdentificativoSdI: figlio diretto della radice in RC, NS, MC e anche nei metadati
+        // MT (stesso valore del file trasmesso). Lo si salva a ogni esito abbinato.
+        String sdiId = n.identificativoSdi();
+        if (sdiId != null && !sdiId.isBlank()) {
+            String id = sdiId.length() > 50 ? sdiId.substring(0, 50) : sdiId;   // VARCHAR(50)
+            fiscalDocumentDAO.updateSdiIdentifier(fd.getId(), id);
+            log.info("SdiRispostaService - IdentificativoSdI={} salvato per documento {}", id, fd.getDocumentNumber());
+        }
+
+        // L'anno viene dalla data di emissione del documento, la stessa usata da
+        // SdiXmlService per l'archivio: risposta e fattura finiscono nella stessa cartella.
+        String anno = fd.getIssueDate() != null ? String.valueOf(fd.getIssueDate().getYear()) : null;
+        archivia(n.file(), n.nomeFileFattura(), n.pivaFattura(), anno, n.progressivo(), n.esito(), fd.getSdiFilePath());
+
+        auditService.log("sdi.risposta." + n.esito().toLowerCase(Locale.ITALY), "FiscalDocument", fd.getId(),
+                "Ricevuto esito SDI " + n.esito() + " per progressivo " + n.progressivo());
+        return msgScarto;
+    }
+
+    // ────────────────────────────── singolo documento ──────────────────────────────
+
+    /**
+     * Notifiche SDI del documento per il progressivo attuale e per quelli storici (audit
+     * sdi.genera), in incoming/, elaborati/non_abbinati/ ed elaborati/{piva}/. Sola lettura.
+     */
+    public SdiEsitoDocumentoDTO cercaNotifiche(Integer tenantId, Integer documentId) {
+        FiscalDocument fd = documento(tenantId, documentId);
+        String piva = pivaTenant(tenantId);
+        String attuale = vuotoANull(fd.getSdiProgressivo());
+        List<String> storici = progressiviStorici(tenantId, fd);
+        String stato = statoCodice(fd);
+
+        List<SdiNotificaDTO> notifiche = new ArrayList<>();
+        Set<String> progressivi = new LinkedHashSet<>();
+        if (attuale != null) progressivi.add(attuale);
+        progressivi.addAll(storici);
+        for (String prog : progressivi) {
+            for (Map.Entry<String, List<Path>> cartella : cartelleNotifiche(piva, prog).entrySet()) {
+                for (Path file : cartella.getValue()) {
+                    notifiche.add(valuta(leggiNotifica(file), cartella.getKey(), fd, stato, piva, storici));
+                }
+            }
+        }
+        log.info("SdiRispostaService.cercaNotifiche() - docId={} progressivi={} notifiche={}",
+                documentId, progressivi, notifiche.size());
+        return SdiEsitoDocumentoDTO.builder()
+                .documentId(fd.getId())
+                .documentNumber(fd.getDocumentNumber())
+                .statoDocumento(stato)
+                .progressivoAttuale(attuale)
+                .progressiviStorici(storici)
+                .notifiche(notifiche)
+                .build();
+    }
+
+    /**
+     * Applica una notifica a un solo documento, con lo stesso effetto dell'elaborazione globale
+     * (stato, identificativo, archiviazione, audit). Solo per una notifica in incoming/ o in
+     * non_abbinati/, del progressivo attuale e con documento 'sent_sdi' (tranne MT).
+     * Le scritture a DB precedono l'archiviazione: se lo spostamento del file fallisce la
+     * transazione viene annullata.
+     *
+     * @throws NoSuchElementException   documento inesistente o di altro tenant
+     * @throws IllegalArgumentException nome notifica non conforme
+     * @throws IllegalStateException    SDI disabilitato, notifica assente o non applicabile
+     */
+    @Transactional
+    public String applica(Integer tenantId, Integer documentId, String nomeFile) {
+        sdiXmlService.verificaSdiAbilitato(tenantId);
+        FiscalDocument fd = documento(tenantId, documentId);
+        if (nomeFile == null || !NOME_RISPOSTA.matcher(nomeFile).matches()) {
+            // Il regex non ammette separatori: niente percorsi fuori dalle cartelle SDI
+            throw new IllegalArgumentException("Nome della notifica non valido: " + nomeFile);
+        }
+        Path inIncoming = Path.of(sdiIncomingPath, nomeFile);
+        Path inNonAbbinati = Path.of(sdiElaboratiPath, CARTELLA_NON_ABBINATI, nomeFile);
+        Path file;
+        String cartella;
+        if (Files.isRegularFile(inIncoming)) {
+            file = inIncoming;
+            cartella = CARTELLA_INCOMING;
+        } else if (Files.isRegularFile(inNonAbbinati)) {
+            file = inNonAbbinati;
+            cartella = CARTELLA_NON_ABBINATI;
+        } else {
+            throw new IllegalStateException("Notifica " + nomeFile + " non trovata in incoming né in non_abbinati");
+        }
+
+        String piva = pivaTenant(tenantId);
+        NotificaSdi n = leggiNotifica(file);
+        SdiNotificaDTO v = valuta(n, cartella, fd, statoCodice(fd), piva, progressiviStorici(tenantId, fd));
+        if (!v.isApplicabile()) {
+            throw new IllegalStateException(v.getMotivo() + (v.getAvviso() != null ? ". " + v.getAvviso() : ""));
+        }
+        try {
+            applicaNotifica(n, fd);
+        } catch (IOException e) {
+            throw new IllegalStateException("Archiviazione della notifica " + nomeFile + " non riuscita: " + e.getMessage(), e);
+        }
+        log.info("SdiRispostaService.applica() - docId={} notifica={} da {}", documentId, nomeFile, cartella);
+        return switch (n.esito()) {
+            case ESITO_CONSEGNA -> "Esito RC applicato: documento accettato";
+            case ESITO_MANCATA_CONSEGNA -> "Esito MC applicato: documento accettato (fattura nel cassetto fiscale del destinatario)";
+            case ESITO_SCARTO -> "Esito NS applicato: documento rifiutato";
+            default -> "Metadati MT archiviati";
+        };
+    }
+
+    /**
+     * Carica a mano una notifica del documento e la salva in incoming/: si applica poi con
+     * {@link #applica}. Controlli: dimensione, nome IT{piva}_{progressivo attuale}_{esito}_{n}.xml,
+     * XML sicuro (niente DOCTYPE/XXE), radice coerente con l'esito, NomeFile della fattura del
+     * documento, nessuna sovrascrittura.
+     *
+     * @throws NotificaGiaPresenteException una notifica con lo stesso nome esiste già (409)
+     */
+    public SdiNotificaDTO carica(Integer tenantId, Integer documentId, MultipartFile upload) {
+        sdiXmlService.verificaSdiAbilitato(tenantId);
+        FiscalDocument fd = documento(tenantId, documentId);
+        String attuale = vuotoANull(fd.getSdiProgressivo());
+        if (attuale == null) {
+            throw new IllegalStateException("Il documento " + fd.getDocumentNumber() + " non ha un progressivo SDI");
+        }
+        if (upload == null || upload.isEmpty()) {
+            throw new IllegalArgumentException("File della notifica vuoto");
+        }
+        if (upload.getSize() > MAX_NOTIFICA_BYTES) {
+            throw new IllegalArgumentException("File troppo grande: massimo " + (MAX_NOTIFICA_BYTES / 1024) + " KB");
+        }
+        String piva = pivaTenant(tenantId);
+        String nome = upload.getOriginalFilename() != null
+                ? Path.of(upload.getOriginalFilename()).getFileName().toString() : "";
+        Matcher m = NOME_RISPOSTA.matcher(nome);
+        if (!m.matches()) {
+            throw new IllegalArgumentException("Nome file non conforme a IT{PIVA}_{PROGRESSIVO}_{ESITO}_{N}.xml: " + nome);
+        }
+        if (!m.group(1).equalsIgnoreCase(piva)) {
+            throw new IllegalArgumentException("La notifica " + nome + " non è del tenant (P.IVA " + m.group(1) + ")");
+        }
+        String progNome = m.group(2);
+        if (!progNome.equals(attuale)) {
+            boolean storico = progressiviStorici(tenantId, fd).contains(progNome);
+            throw new IllegalArgumentException(storico
+                    ? "La notifica è del progressivo precedente " + progNome + ": il documento è stato ritrasmesso con "
+                            + attuale + " e l'esito non vale per l'invio attuale"
+                    : "Il progressivo della notifica (" + progNome + ") non corrisponde a quello del documento (" + attuale + ")");
+        }
+        String esito = m.group(3).toUpperCase(Locale.ITALY);
+
+        byte[] contenuto;
+        Document doc;
+        try {
+            contenuto = upload.getBytes();
+            doc = parse(new String(contenuto, StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            throw new IllegalArgumentException("XML della notifica non valido: " + e.getMessage(), e);
+        }
+        String radice = RADICE_PER_ESITO.get(esito);
+        if (!matchNome(doc.getDocumentElement(), radice)) {
+            throw new IllegalArgumentException("Il file non è una notifica " + esito + ": elemento radice "
+                    + doc.getDocumentElement().getNodeName() + " invece di " + radice);
+        }
+        Path destinazione = Path.of(sdiIncomingPath, nome);
+        NotificaSdi n = leggiDocumento(destinazione, nome, esito, doc);
+        String fatturaAttesa = "IT" + piva + "_" + attuale + ".xml";
+        if (!n.leggibile() || !fatturaAttesa.equalsIgnoreCase(n.nomeFileFattura())) {
+            throw new IllegalArgumentException("La notifica non riguarda la fattura " + fatturaAttesa
+                    + (n.leggibile() ? " (NomeFile: " + n.nomeFileFattura() + ")" : ": " + n.motivoScarto()));
+        }
+
+        boolean presente = Files.exists(destinazione)
+                || Files.exists(Path.of(sdiElaboratiPath, CARTELLA_NON_ABBINATI, nome))
+                || cartelleNotifiche(piva, attuale).values().stream().flatMap(List::stream)
+                        .anyMatch(p -> p.getFileName().toString().equalsIgnoreCase(nome));
+        if (presente) {
+            throw new NotificaGiaPresenteException("La notifica " + nome + " è già presente");
+        }
+        try {
+            Files.createDirectories(destinazione.getParent());
+            Files.write(destinazione, contenuto, StandardOpenOption.CREATE_NEW);
+        } catch (java.nio.file.FileAlreadyExistsException e) {
+            throw new NotificaGiaPresenteException("La notifica " + nome + " è già presente");
+        } catch (IOException e) {
+            throw new IllegalStateException("Salvataggio della notifica non riuscito: " + e.getMessage(), e);
+        }
+        auditService.log("sdi.risposta.caricata", "FiscalDocument", fd.getId(),
+                "Caricata manualmente la notifica SDI " + nome + " in incoming");
+        log.info("SdiRispostaService.carica() - docId={} notifica={} salvata in incoming", documentId, nome);
+        return valuta(n, CARTELLA_INCOMING, fd, statoCodice(fd), piva, progressiviStorici(tenantId, fd));
+    }
+
+    /**
+     * Valutazione di una notifica per il documento: dati da mostrare e se "Applica esito" la può
+     * usare. Una notifica di un progressivo precedente (prima di un "Riprova") non si applica:
+     * per RC/MC si avvisa del possibile doppio invio.
+     */
+    private SdiNotificaDTO valuta(NotificaSdi n, String cartella, FiscalDocument fd, String stato,
+                                  String piva, List<String> storici) {
+        Matcher m = NOME_RISPOSTA.matcher(n.nome());
+        String progNome = m.matches() ? m.group(2) : null;
+        String attuale = vuotoANull(fd.getSdiProgressivo());
+        SdiNotificaDTO.SdiNotificaDTOBuilder b = SdiNotificaDTO.builder()
+                .nomeFile(n.nome())
+                .cartella(cartella)
+                .tipo(n.esito())
+                .progressivo(progNome)
+                .progressivoAttuale(progNome != null && progNome.equals(attuale))
+                .dataRicezione(n.dataRicezione())
+                .dataConsegna(n.dataConsegna())
+                .identificativoSdi(n.identificativoSdi())
+                .errori(n.errori());
+        if (!n.leggibile()) {
+            return b.erroreLettura(n.motivoScarto()).applicabile(false).motivo("Notifica non leggibile: " + n.motivoScarto()).build();
+        }
+        if (n.pivaFattura() == null || !n.pivaFattura().equalsIgnoreCase(piva)) {
+            return b.applicabile(false).motivo("La notifica riguarda la P.IVA " + n.pivaFattura() + ", non quella del tenant").build();
+        }
+        if (attuale == null || !attuale.equals(n.progressivo())) {
+            if (storici.contains(n.progressivo())) {
+                b.motivo("Notifica del progressivo precedente " + n.progressivo() + ": il documento è stato ritrasmesso con "
+                        + attuale + " e l'esito non vale per l'invio attuale");
+                if (ESITO_CONSEGNA.equals(n.esito()) || ESITO_MANCATA_CONSEGNA.equals(n.esito())) {
+                    b.avviso("La trasmissione precedente (" + n.progressivo() + ") risulta consegnata: possibile doppio "
+                            + "invio, verificare sul portale AdE");
+                }
+                return b.applicabile(false).build();
+            }
+            return b.applicabile(false).motivo("Il NomeFile della notifica (" + n.nomeFileFattura()
+                    + ") non corrisponde al progressivo del documento (" + attuale + ")").build();
+        }
+        if (CARTELLA_ELABORATI.equals(cartella)) {
+            return b.applicabile(false).motivo("Notifica già elaborata e archiviata").build();
+        }
+        if (!ESITO_METADATI.equals(n.esito()) && !STATO_SENT_SDI.equals(stato)) {
+            return b.applicabile(false).motivo("Documento in stato " + stato
+                    + ": l'esito si applica solo a un documento in attesa di risposta (sent_sdi)").build();
+        }
+        return b.applicabile(true).build();
+    }
+
+    private FiscalDocument documento(Integer tenantId, Integer documentId) {
+        return fiscalDocumentDAO.findById(documentId)
+                .filter(d -> tenantId != null && tenantId.equals(d.getFkTenantId()))
+                .orElseThrow(() -> new NoSuchElementException("Documento non trovato: id=" + documentId));
+    }
+
+    private String pivaTenant(Integer tenantId) {
+        String piva = sdiXmlService.identificativoFiscale(tenantId);
+        if (piva == null || piva.isBlank()) {
+            throw new IllegalStateException("P.IVA o codice fiscale del tenant mancanti: servono per riconoscere le notifiche SDI");
+        }
+        return piva;
+    }
+
+    private String statoCodice(FiscalDocument fd) {
+        return statoDocumentoDAO.findById(fd.getFkStatoDocumentoId()).map(StatoDocumento::getCodice).orElse(null);
+    }
+
+    /** Progressivi degli invii precedenti dall'audit sdi.genera, escluso quello attuale. */
+    private List<String> progressiviStorici(Integer tenantId, FiscalDocument fd) {
+        Set<String> out = new LinkedHashSet<>();
+        for (AuditLog a : auditLogDAO.findByEntityAndAction(tenantId, "FiscalDocument", fd.getId(), "sdi.genera")) {
+            Matcher m = a.getDetails() != null ? NOME_FATTURA_AUDIT.matcher(a.getDetails()) : null;
+            if (m != null && m.find()) out.add(m.group(1));
+        }
+        if (fd.getSdiProgressivo() != null) out.remove(fd.getSdiProgressivo());
+        return List.copyOf(out);
+    }
+
+    /**
+     * Notifiche IT{piva}_{prog}_*.xml per cartella: incoming/, elaborati/non_abbinati/ e
+     * l'archivio elaborati/{piva}/{anno}/{prog}/ (o elaborati/{piva}/{prog}/ senza anno).
+     */
+    private Map<String, List<Path>> cartelleNotifiche(String piva, String prog) {
+        Map<String, List<Path>> out = new java.util.LinkedHashMap<>();
+        out.put(CARTELLA_INCOMING, notificheIn(Path.of(sdiIncomingPath), piva, prog));
+        out.put(CARTELLA_NON_ABBINATI, notificheIn(Path.of(sdiElaboratiPath, CARTELLA_NON_ABBINATI), piva, prog));
+        List<Path> archivio = new ArrayList<>();
+        Path radice = Path.of(sdiElaboratiPath, piva);
+        archivio.addAll(notificheIn(radice.resolve(prog), piva, prog));
+        if (Files.isDirectory(radice)) {
+            try (Stream<Path> anni = Files.list(radice)) {
+                for (Path anno : anni.filter(Files::isDirectory).sorted().toList()) {
+                    archivio.addAll(notificheIn(anno.resolve(prog), piva, prog));
+                }
+            } catch (IOException e) {
+                log.warn("SdiRispostaService - lettura archivio {} non riuscita: {}", radice, e.getMessage());
+            }
+        }
+        out.put(CARTELLA_ELABORATI, archivio);
+        return out;
+    }
+
+    private List<Path> notificheIn(Path dir, String piva, String prog) {
+        if (!Files.isDirectory(dir)) return List.of();
+        try (Stream<Path> s = Files.list(dir)) {
+            return s.filter(Files::isRegularFile)
+                    .filter(p -> {
+                        Matcher m = NOME_RISPOSTA.matcher(p.getFileName().toString());
+                        return m.matches() && m.group(1).equalsIgnoreCase(piva) && m.group(2).equals(prog);
+                    })
+                    .sorted(Comparator.comparing(p -> p.getFileName().toString()))
+                    .toList();
+        } catch (IOException e) {
+            log.warn("SdiRispostaService - lettura cartella {} non riuscita: {}", dir, e.getMessage());
+            return List.of();
+        }
+    }
+
+    private static String vuotoANull(String s) {
+        return s == null || s.isBlank() ? null : s.trim();
+    }
+
+    // ────────────────────────────── file ──────────────────────────────
+
     /**
      * Archivia la risposta in elaborati/{piva}/{anno}/{progressivo}/ e chiude il ciclo:
      * la fattura esce da outgoing/ (tranne per i metadati MT, che non concludono l'invio)
-     * e la risposta viene rimossa da incoming/.
+     * e la risposta viene rimossa dalla cartella di partenza (incoming/ o non_abbinati/).
      */
     private void archivia(Path risposta, String nomeFileFattura, String piva, String anno,
-                          String progressivo, String esito, String sdiFilePath) throws java.io.IOException {
+                          String progressivo, String esito, String sdiFilePath) throws IOException {
         Path elaboratiDir = anno != null
                 ? Path.of(sdiElaboratiPath, piva, anno, progressivo)
                 : Path.of(sdiElaboratiPath, piva, progressivo);
@@ -303,19 +671,21 @@ public class SdiRispostaService {
             Files.move(file, dir.resolve(nomeFile), StandardCopyOption.REPLACE_EXISTING);
             log.warn("SdiRispostaService - esito non abbinato spostato in non_abbinati: {} - motivo: {}",
                     nomeFile, motivo);
-        } catch (java.io.IOException e) {
+        } catch (IOException e) {
             log.error("SdiRispostaService - impossibile spostare {} in non_abbinati: {}", nomeFile, e.getMessage(), e);
         }
     }
 
     // ────────────────────────────── parsing XML ──────────────────────────────
 
-    private Document parse(Path file) throws Exception {
-        String xml = Files.readString(file, StandardCharsets.UTF_8);
+    private Document parse(String xml) throws Exception {
         DocumentBuilderFactory dbf = DocumentBuilderFactory.newInstance();
         // Nessuna entità esterna: i file arrivano dall'esterno, va escluso XXE.
         dbf.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
         dbf.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+        dbf.setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "");
+        dbf.setAttribute(XMLConstants.ACCESS_EXTERNAL_SCHEMA, "");
+        dbf.setXIncludeAware(false);
         dbf.setExpandEntityReferences(false);
         DocumentBuilder db = dbf.newDocumentBuilder();
         Document doc = db.parse(new InputSource(new StringReader(xml)));
@@ -352,15 +722,24 @@ public class SdiRispostaService {
         return ln.equals(localName) || el.getNodeName().endsWith(":" + localName);
     }
 
-    /** Concatena gli errori di ListaErrori nel formato "[codice] descrizione; ". */
-    private String estraiErrori(Document doc) {
-        StringBuilder msg = new StringBuilder();
+    /** Errori di ListaErrori: codice ("?" se assente) e descrizione. */
+    private List<SdiNotificaDTO.Errore> listaErrori(Document doc) {
+        List<SdiNotificaDTO.Errore> out = new ArrayList<>();
         for (Element errore : elementi(doc.getDocumentElement(), "Errore")) {
             List<Element> codici = elementi(errore, "Codice");
             List<Element> descrizioni = elementi(errore, "Descrizione");
-            String codice = codici.isEmpty() ? "?" : codici.get(0).getTextContent().trim();
-            String descrizione = descrizioni.isEmpty() ? "" : descrizioni.get(0).getTextContent().trim();
-            msg.append("[").append(codice).append("] ").append(descrizione).append("; ");
+            out.add(new SdiNotificaDTO.Errore(
+                    codici.isEmpty() ? "?" : codici.get(0).getTextContent().trim(),
+                    descrizioni.isEmpty() ? "" : descrizioni.get(0).getTextContent().trim()));
+        }
+        return out;
+    }
+
+    /** Errori nel formato "[codice] descrizione; " salvato su sdi_error_msg. */
+    private static String testoErrori(List<SdiNotificaDTO.Errore> errori) {
+        StringBuilder msg = new StringBuilder();
+        for (SdiNotificaDTO.Errore e : errori) {
+            msg.append("[").append(e.getCodice()).append("] ").append(e.getDescrizione()).append("; ");
         }
         return msg.length() > 0 ? msg.toString().trim() : "Scartato dallo SDI senza dettaglio errori";
     }

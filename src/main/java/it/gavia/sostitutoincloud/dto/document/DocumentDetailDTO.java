@@ -42,6 +42,11 @@ public class DocumentDetailDTO {
     private String sdiFilePath;
     private LocalDateTime sdiSentAt;
     private String sdiErrorMsg;
+    /**
+     * Fattura/NDC non ancora trasmessa: motivo per cui l'invio SDI è bloccato (dati ospite che
+     * lo SDI scarterebbe, es. paese mancante), null se inviabile. Mostrato nella card SDI.
+     */
+    private String sdiBloccoMotivo;
     // Ultimo invio email (migration 037)
     private LocalDateTime emailInviataAt;
     private String emailInviataA;

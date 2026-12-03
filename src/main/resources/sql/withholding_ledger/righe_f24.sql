@@ -31,12 +31,25 @@ SELECT wl.id                                 AS id,
        wl.aliquota_ritenuta                  AS aliquota_ritenuta,
        wl.ritenuta_amount                    AS ritenuta_amount,
        wl.stato                              AS stato,
-       wl.fk_f24_record_id                   AS fk_f24_record_id
+       wl.fk_f24_record_id                   AS fk_f24_record_id,
+       -- Documento che ha generato la riga: ricevuta (riga di ritenuta) oppure la NDC stessa
+       -- (righe di credito, solo in righe_periodo.sql). Tipo e stato per codice lookup.
+       CASE WHEN td.codice = 'ricevuta' THEN fd.id END              AS ricevuta_id,
+       CASE WHEN td.codice = 'ricevuta' THEN fd.document_number END AS ricevuta_number,
+       CASE WHEN td.codice = 'ricevuta' THEN sd.codice = 'annullata' END AS ricevuta_annullata,
+       -- NDC collegata: quella che ha stornato la ricevuta (fk_ndc_id) o il documento stesso
+       COALESCE(wl.fk_ndc_id,
+                CASE WHEN td.codice = 'nota_credito' THEN fd.id END)              AS ndc_id,
+       COALESCE(ndc.document_number,
+                CASE WHEN td.codice = 'nota_credito' THEN fd.document_number END) AS ndc_number
 FROM withholding_ledger wl
          JOIN booking b ON b.id = wl.fk_booking_id
          JOIN property p ON p.id = b.fk_property_id
          JOIN owner_profile op ON op.id = wl.fk_owner_id
          LEFT JOIN fiscal_document fd ON fd.id = wl.fk_fiscal_document_id
+         LEFT JOIN tipo_documento td ON td.id = fd.fk_tipo_documento_id
+         LEFT JOIN stato_documento sd ON sd.id = fd.fk_stato_documento_id
+         LEFT JOIN fiscal_document ndc ON ndc.id = wl.fk_ndc_id
 WHERE wl.fk_f24_record_id = ?
   AND wl.fk_tenant_id = ?
   -- migration 027: i crediti compensati nell'F24 non sono ritenute (vedi importo_credito)

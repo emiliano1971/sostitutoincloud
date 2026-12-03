@@ -18,6 +18,8 @@ export interface DocumentListItem {
   sdiFilePath?: string;
   sdiSentAt?: string;
   sdiErrorMsg?: string;
+  /** Fattura/NDC non ancora trasmessa: motivo del blocco dell'invio SDI (dati ospite), assente se inviabile. */
+  sdiBloccoMotivo?: string;
   /** Ultimo invio email accettato dal server SMTP (non la consegna); assente se mai inviato. */
   emailInviataAt?: string;
   emailInviataA?: string;
@@ -435,7 +437,7 @@ export async function aggiornaStatoDocumento(id: number, stato: string): Promise
  * Download di un XML dal backend: nome file dal Content-Disposition, fallback indicato.
  * Come downloadDocumentPdf non usa apiClient: la risposta è un blob, non JSON.
  */
-async function scaricaXml(path: string, fallbackName: string): Promise<void> {
+async function scaricaXml(path: string, fallbackName: string): Promise<string | null> {
   const base = getConfig().apiBaseUrl;
   const token = getToken();
   const res = await fetch(`${base}${path}`, {
@@ -470,10 +472,13 @@ async function scaricaXml(path: string, fallbackName: string): Promise<void> {
   } finally {
     URL.revokeObjectURL(url);
   }
+  // Avviso del backend (X-Sdi-Avviso, URL-encoded): file generato ma lo SDI lo scarterebbe
+  const avviso = res.headers.get('X-Sdi-Avviso');
+  return avviso ? decodeURIComponent(avviso) : null;
 }
 
 /** Scarica il file XML archiviato di un invio SDI (GET /api/sdi/download/{progressivo}). */
-export async function downloadSdiXml(progressivo: string): Promise<void> {
+export async function downloadSdiXml(progressivo: string): Promise<string | null> {
   return scaricaXml(`/sdi/download/${encodeURIComponent(progressivo)}`, `${progressivo}.xml`);
 }
 
@@ -481,7 +486,7 @@ export async function downloadSdiXml(progressivo: string): Promise<void> {
  * XML SDI di fattura / NDC generato al momento (GET /api/documents/{id}/xml):
  * nessun file scritto, nessun progressivo consumato, qualsiasi stato.
  */
-export async function downloadXmlRuntime(id: number): Promise<void> {
+export async function downloadXmlRuntime(id: number): Promise<string | null> {
   return scaricaXml(`/documents/${id}/xml`, `documento-${id}.xml`);
 }
 
@@ -492,6 +497,8 @@ export interface ZipXmlBatch {
   inclusi: number;
   marcati: number;
   scartati: number;
+  /** File inclusi che lo SDI scarterebbe per i dati dell'ospite (solo avviso). */
+  avvisi: number;
 }
 
 /**
@@ -537,6 +544,7 @@ async function scaricaZipXml(path: string, documentIds: number[]): Promise<ZipXm
     inclusi: Number(res.headers.get('X-Batch-Inclusi') ?? 0),
     marcati: Number(res.headers.get('X-Batch-Marcati') ?? 0),
     scartati: Number(res.headers.get('X-Batch-Scartati') ?? 0),
+    avvisi: Number(res.headers.get('X-Batch-Avvisi') ?? 0),
   };
 }
 
@@ -562,6 +570,68 @@ export interface SdiElaborazioneResult {
 /** Elabora le risposte SDI presenti in incoming/ (POST /api/sdi/elabora-risposte). */
 export async function elaboraRisposteSdi(): Promise<SdiElaborazioneResult> {
   return post<SdiElaborazioneResult>('/sdi/elabora-risposte', {});
+}
+
+/** Notifica SDI trovata per un documento (GET /api/documents/{id}/sdi-esito). */
+export interface SdiNotifica {
+  nomeFile: string;
+  cartella: 'incoming' | 'non_abbinati' | 'elaborati';
+  tipo?: 'RC' | 'NS' | 'MC' | 'MT';
+  progressivo?: string;
+  /** false = progressivo di un invio precedente (prima di un "Riprova") */
+  progressivoAttuale: boolean;
+  dataRicezione?: string;
+  dataConsegna?: string;
+  identificativoSdi?: string;
+  /** Solo NS */
+  errori?: { codice: string; descrizione: string }[];
+  /** File illeggibile o non conforme */
+  erroreLettura?: string;
+  applicabile: boolean;
+  motivo?: string;
+  avviso?: string;
+}
+
+export interface SdiEsitoDocumento {
+  documentId: number;
+  documentNumber: string;
+  statoDocumento: string;
+  progressivoAttuale?: string;
+  progressiviStorici: string[];
+  notifiche: SdiNotifica[];
+}
+
+/** Notifiche SDI del documento, in sola lettura. */
+export async function getSdiEsito(id: number): Promise<SdiEsitoDocumento> {
+  return get<SdiEsitoDocumento>(`/documents/${id}/sdi-esito`);
+}
+
+/** Applica una notifica al solo documento (solo tenant_admin). */
+export async function applicaSdiEsito(id: number, file: string): Promise<{ message: string }> {
+  return post<{ message: string }>(`/documents/${id}/sdi-esito/applica`, { file });
+}
+
+/** Carica a mano una notifica del documento in incoming/ (solo tenant_admin); si applica poi. */
+export async function caricaSdiNotifica(id: number, file: File): Promise<SdiNotifica> {
+  const token = getToken();
+  const formData = new FormData();
+  formData.append('file', file);
+  const res = await fetch(`${getConfig().apiBaseUrl}/documents/${id}/sdi-esito/carica`, {
+    method: 'POST',
+    headers: {
+      'Accept': 'application/json',
+      ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
+    },
+    body: formData,
+  });
+  if (!res.ok) {
+    const text = await res.text().catch(() => res.statusText);
+    let message = text || res.statusText;
+    try { const j = JSON.parse(text); message = j.message ?? j.error ?? message; } catch { /* testo semplice */ }
+    if (res.status === 403) message = 'Operazione riservata all\'amministratore';
+    throw new Error(message);
+  }
+  return res.json();
 }
 
 export interface SdiInvioResponse {

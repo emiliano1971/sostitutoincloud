@@ -35,6 +35,9 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 
+import static it.gavia.sostitutoincloud.util.ImportoUtils.euro;
+import static it.gavia.sostitutoincloud.util.ImportoUtils.testoCreditoSaldo;
+
 /**
  * Cambio della issue_date di una fattura PM o di una nota di credito già emessa e mai inviata
  * (draft/ready, senza progressivo né file SDI), o di una ricevuta (con la sua riga di ritenuta).
@@ -242,9 +245,9 @@ public class DocumentDataModificaService {
                         boolean creditiRilasciati = nz(prima.getImportoCredito()).signum() > 0
                                 && nz(dopo.getImportoCredito()).signum() == 0;
                         testoF24 = " F24 id=" + prima.getId() + " (" + periodo(prima.getPeriodoMese(), prima.getPeriodoAnno())
-                                + (prima.isIntegrativo() ? ", integrativo" : "") + ") sganciato: totale € "
-                                + nz(prima.getTotalAmount()) + " → € " + nz(dopo.getTotalAmount())
-                                + ", saldo € " + nz(prima.getSaldoNetto()) + " → € " + nz(dopo.getSaldoNetto())
+                                + (prima.isIntegrativo() ? ", integrativo" : "") + ") sganciato: totale "
+                                + euro(prima.getTotalAmount()) + " → " + euro(dopo.getTotalAmount())
+                                + ", saldo " + euro(prima.getSaldoNetto()) + " → " + euro(dopo.getSaldoNetto())
                                 + (creditiRilasciati ? ", crediti compensati rilasciati" : "") + ".";
                     }
                     // 2. Periodo e data_evento (riga ora da_versare e fuori da qualsiasi F24)
@@ -597,14 +600,12 @@ public class DocumentDataModificaService {
         StringBuilder msg = new StringBuilder("L'F24 ")
                 .append(periodo(f24.getPeriodoMese(), f24.getPeriodoAnno()))
                 .append(f24.isIntegrativo() ? " (integrativo, ready)" : " (ready)")
-                .append(" verrà ricalcolato senza questa ritenuta (€ ").append(ritenuta)
-                .append("): nuovo totale € ").append(nuovoTotale.max(BigDecimal.ZERO));
+                .append(" verrà ricalcolato senza questa ritenuta (").append(euro(ritenuta))
+                .append("): nuovo totale ").append(euro(nuovoTotale.max(BigDecimal.ZERO)));
         if (righeResidue <= 0 || nuovoTotale.signum() <= 0) {
             msg.append("; l'F24 resterà a zero");
         }
-        if (credito.signum() > 0 && credito.compareTo(nuovoTotale.max(BigDecimal.ZERO)) > 0) {
-            msg.append("; i crediti compensati (€ ").append(credito).append(") verranno rilasciati");
-        }
+        msg.append(testoCreditoSaldo(credito, nuovoTotale.max(BigDecimal.ZERO)));
         return avviso("F24_RICALCOLATO", msg.toString());
     }
 

@@ -14,4 +14,6 @@ public class SdiFileDTO {
 
     private String nomeFile;
     private byte[] contenuto;
+    /** Motivo per cui lo SDI scarterebbe il file (dati ospite): solo avviso, il file è generato. */
+    private String avviso;
 }

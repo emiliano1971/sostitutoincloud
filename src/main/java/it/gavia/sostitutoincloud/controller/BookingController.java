@@ -8,6 +8,7 @@ import it.gavia.sostitutoincloud.dto.booking.BookingPageDTO;
 import it.gavia.sostitutoincloud.dto.booking.BookingUpdateSplitDTO;
 import it.gavia.sostitutoincloud.dto.booking.BookingVoceExtraDTO;
 import it.gavia.sostitutoincloud.dto.booking.GuestUpdateDTO;
+import it.gavia.sostitutoincloud.dto.booking.PaeseMancanteDTO;
 import it.gavia.sostitutoincloud.dto.batch.BatchRisultatoDTO;
 import it.gavia.sostitutoincloud.dto.batch.InviaEmailBatchDTO;
 import it.gavia.sostitutoincloud.dto.email.InviaDocumentiDTO;
@@ -144,6 +145,16 @@ public class BookingController {
             log.warn("BookingController.create() - tenantId={} richiesta non valida: {}", tenantId, e.getMessage());
             return ResponseEntity.badRequest().body(java.util.Map.of("error", e.getMessage()));
         }
+    }
+
+    /**
+     * Elenco "Stranieri senza paese": ospiti esteri senza paese ISO (invio SDI bloccato), con il
+     * paese suggerito dal vecchio campo nazione. Sola lettura: nulla viene aggiornato.
+     */
+    @GetMapping("/paese-mancante")
+    public ResponseEntity<List<PaeseMancanteDTO>> findPaeseMancante() {
+        Integer tenantId = SecurityUtils.getCurrentTenantId();
+        return ResponseEntity.ok(bookingService.findStranieriSenzaPaese(tenantId));
     }
 
     @GetMapping("/{id}")

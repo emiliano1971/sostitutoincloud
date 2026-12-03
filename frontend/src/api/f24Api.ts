@@ -59,6 +59,13 @@ export interface WithholdingLedgerItem {
   aliquotaRitenuta: number;
   ritenutaAmount: number;
   stato: string;
+  /** Ricevuta che ha generato la riga (assente per le righe di credito da NDC). */
+  ricevutaId?: number;
+  ricevutaNumber?: string;
+  ricevutaAnnullata?: boolean;
+  /** NDC collegata: quella che ha stornato la ricevuta, o il documento stesso per i crediti. */
+  ndcId?: number;
+  ndcNumber?: string;
 }
 
 export interface F24GenerazioneResult {

@@ -33,4 +33,11 @@ public class WithholdingLedgerDTO {
     private BigDecimal ritenutaAmount;
     private String stato;
     private Integer fkF24RecordId;
+    // Ricevuta che ha generato la riga (null se il documento non è una ricevuta, es. righe di
+    // credito da NDC) e NDC collegata: link nel dettaglio F24.
+    private Integer ricevutaId;
+    private String ricevutaNumber;
+    private Boolean ricevutaAnnullata;
+    private Integer ndcId;
+    private String ndcNumber;
 }

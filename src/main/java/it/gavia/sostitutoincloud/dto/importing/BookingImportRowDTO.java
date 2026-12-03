@@ -50,6 +50,11 @@ public class BookingImportRowDTO {
     private String guestDocType;
     private String guestDocNumber;
     private String guestCountry;
+    /** Paese ISO della cittadinanza (fattura), risolto in anteprima; null se non risolto. */
+    private String guestPaeseIso;
+    /** Paese ISO di nascita, solo informativo. */
+    private String guestPaeseNascitaIso;
+    private String guestCitta;
     private String guestAddress;
 
     // V2: avvisi del calcolo split economico
