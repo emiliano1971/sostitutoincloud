@@ -51,6 +51,16 @@ public class TenantDAO {
         return result.isEmpty() ? Optional.empty() : Optional.of(result.get(0));
     }
 
+    /**
+     * Archiviazione dei file di import attiva per il tenant (migration 043). Letta a parte, fuori
+     * da SELECT_ALL e dal model: il flag si cambia solo da DB e non compare in nessun DTO.
+     */
+    public boolean isImportArchivioAbilitato(Integer id) {
+        Boolean v = jdbcTemplate.query("SELECT import_archivio_abilitato FROM tenant WHERE id = ?",
+                rs -> rs.next() ? (Boolean) rs.getObject(1) : null, id);
+        return Boolean.TRUE.equals(v);
+    }
+
     public boolean existsById(Integer id) {
         log.debug("TenantDAO.existsById() - id={}", id);
         String sql = "SELECT COUNT(*) FROM tenant WHERE id = ?";

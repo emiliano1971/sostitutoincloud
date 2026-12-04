@@ -59,5 +59,26 @@ public class ImportSessionCache {
         return headerRows.getOrDefault(sessionId, 0);
     }
 
+    // ── origine dell'anteprima (archivio dei file alla conferma) ───────────
+
+    // importSessionId dell'anteprima v2 → sessioni dei file raw da cui è stata calcolata.
+    private final ConcurrentHashMap<String, Origine> origini = new ConcurrentHashMap<>();
+
+    /** File raw da cui è nata l'anteprima: la conferma li risale per archiviarli. */
+    public record Origine(String bookingSessionId, String guestSessionId) {}
+
+    public void storeOrigine(String importSessionId, String bookingSessionId, String guestSessionId) {
+        origini.put(importSessionId, new Origine(bookingSessionId, guestSessionId));
+    }
+
+    /** @return origine dell'anteprima, oppure null (anteprima v1 a file singolo o sessione scaduta). */
+    public Origine getOrigine(String importSessionId) {
+        return origini.get(importSessionId);
+    }
+
+    public void removeOrigine(String importSessionId) {
+        origini.remove(importSessionId);
+    }
+
     private record RawFile(byte[] content, String fileName) {}
 }

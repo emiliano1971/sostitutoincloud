@@ -24,6 +24,11 @@ public class SdiElaborazioneResultDTO {
     private int accettati;
     private int scartati;
     private int metadati;
+    /** File non elaborati o con errore (i non abbinati sono compresi). */
     private int errori;
+    /** Di cui spostati in elaborati/non_abbinati/ (migration 046: registrati nell'ultima esecuzione). */
+    private int nonAbbinati;
+    /** Errore che ha impedito l'elaborazione (cartella incoming assente o illeggibile); null = eseguita. */
+    private String errore;
     private List<String> dettagli;
 }

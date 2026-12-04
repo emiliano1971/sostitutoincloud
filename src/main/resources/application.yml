@@ -12,6 +12,21 @@ app:
     sdi-outgoing-path: /opt/sostitutoincloud/storage/sdi/outgoing
     sdi-incoming-path: /opt/sostitutoincloud/storage/sdi/incoming
     sdi-elaborati-path: /opt/sostitutoincloud/storage/sdi/elaborati
+    # File originali dell'import (solo tenant con import_archivio_abilitato, migration 043)
+    import-path: /opt/sostitutoincloud/storage/import
+    # Warning nel log se lo spazio libero del volume import scende sotto questa soglia
+    min-free-mb: 1024
+  import-file:
+    # Retention dei file di import: cancellati (file e riga import_file) dopo N mesi
+    retention-mesi: 12
+    # Job di retention giornaliero (fuso Europe/Rome)
+    retention-cron: "0 30 3 * * *"
+  sdi:
+    # Verifica automatica delle risposte SDI (migration 046): un tick per tutti i tenant, che
+    # elabora quelli con tenant_settings.sdi_risposte_auto e l'intervallo trascorso
+    risposte-job:
+      enabled: true
+      tick-ms: 60000
   mail:
     from: emiliano.zerbinati@gaviatech.it
     reset-token-expiry-minutes: 60

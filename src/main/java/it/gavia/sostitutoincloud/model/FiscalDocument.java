@@ -47,6 +47,8 @@ public class FiscalDocument {
     private String emailInviataA;
     /** Migration 038: ultimo annullo di un invio manuale allo SDI (resta dopo un nuovo invio). */
     private LocalDateTime sdiManualeAnnullatoAt;
+    /** Migration 045: ultimo esito SDI (RC/MC/NS) o errore di invio; null finché in attesa. */
+    private LocalDateTime sdiEsitoAt;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
 }

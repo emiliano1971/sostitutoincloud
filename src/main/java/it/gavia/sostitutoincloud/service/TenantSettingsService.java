@@ -2,8 +2,11 @@ package it.gavia.sostitutoincloud.service;
 
 import it.gavia.sostitutoincloud.util.CodiceFiscalePivaValidator;
 import it.gavia.sostitutoincloud.util.SecurityUtils;
+import it.gavia.sostitutoincloud.dao.SdiRisposteEsecuzioneDAO;
 import it.gavia.sostitutoincloud.dao.TenantDAO;
 import it.gavia.sostitutoincloud.dao.TenantSettingsDAO;
+import it.gavia.sostitutoincloud.dto.settings.SdiRisposteConfigDTO;
+import it.gavia.sostitutoincloud.dto.settings.SdiRisposteEsecuzioneDTO;
 import it.gavia.sostitutoincloud.dto.settings.TenantSettingsDTO;
 import it.gavia.sostitutoincloud.dto.settings.TenantSettingsUpdateDTO;
 import it.gavia.sostitutoincloud.model.Tenant;
@@ -12,6 +15,7 @@ import lombok.extern.log4j.Log4j2;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
+import java.util.NoSuchElementException;
 
 @Service
 @Log4j2
@@ -22,16 +26,78 @@ public class TenantSettingsService {
     private static final int PAGE_SIZE_MAX = 200;
     /** Lunghezza massima di tenant_settings.email_oggetto_predefinito (VARCHAR(200)). */
     private static final int EMAIL_OGGETTO_MAX = 200;
+    /** Default di tenant_settings.sdi_risposte_intervallo_min (migration 046). */
+    private static final int SDI_RISPOSTE_INTERVALLO_DEFAULT = 15;
 
     private final TenantSettingsDAO tenantSettingsDAO;
     private final TenantDAO tenantDAO;
     private final AuditService auditService;
+    private final SdiRisposteEsecuzioneDAO sdiRisposteEsecuzioneDAO;
 
     public TenantSettingsService(TenantSettingsDAO tenantSettingsDAO, TenantDAO tenantDAO,
-                                 AuditService auditService) {
+                                 AuditService auditService, SdiRisposteEsecuzioneDAO sdiRisposteEsecuzioneDAO) {
         this.tenantSettingsDAO = tenantSettingsDAO;
         this.tenantDAO = tenantDAO;
         this.auditService = auditService;
+        this.sdiRisposteEsecuzioneDAO = sdiRisposteEsecuzioneDAO;
+    }
+
+    // ───────────── verifica automatica delle risposte SDI (migration 046, solo super_admin) ─────────────
+
+    /**
+     * Configurazione e ultima esecuzione della verifica automatica delle risposte SDI.
+     *
+     * @throws NoSuchElementException tenant inesistente (404)
+     */
+    public SdiRisposteConfigDTO getSdiRisposte(Integer tenantId) {
+        tenantDAO.findById(tenantId).orElseThrow(() -> new NoSuchElementException("Tenant non trovato: id=" + tenantId));
+        TenantSettings s = tenantSettingsDAO.findByTenantId(tenantId).orElse(null);
+        return SdiRisposteConfigDTO.builder()
+                .auto(s != null && Boolean.TRUE.equals(s.getSdiRisposteAuto()))
+                .intervalloMin(s != null && s.getSdiRisposteIntervalloMin() != null && s.getSdiRisposteIntervalloMin() > 0
+                        ? s.getSdiRisposteIntervalloMin() : SDI_RISPOSTE_INTERVALLO_DEFAULT)
+                .ultima(ultimaVerificaSdi(tenantId))
+                .build();
+    }
+
+    /**
+     * Modifica dal super_admin (l'endpoint sta sotto /api/admin/**). Indipendente da
+     * sdi_abilitato. null = campo invariato; intervallo sotto 5 minuti → 400.
+     *
+     * @throws NoSuchElementException   tenant inesistente (404)
+     * @throws IllegalArgumentException intervallo non valido (400)
+     */
+    public SdiRisposteConfigDTO updateSdiRisposte(Integer tenantId, SdiRisposteConfigDTO dto) {
+        SdiRisposteConfigDTO attuale = getSdiRisposte(tenantId);
+        boolean auto = dto.getAuto() != null ? dto.getAuto() : attuale.getAuto();
+        int intervallo = dto.getIntervalloMin() != null ? dto.getIntervalloMin() : attuale.getIntervalloMin();
+        if (intervallo < TenantSettingsDAO.SDI_RISPOSTE_INTERVALLO_MIN) {
+            throw new IllegalArgumentException("Intervallo della verifica automatica: minimo "
+                    + TenantSettingsDAO.SDI_RISPOSTE_INTERVALLO_MIN + " minuti");
+        }
+        tenantSettingsDAO.updateSdiRisposte(tenantId, auto, intervallo);
+        log.info("TenantSettingsService.updateSdiRisposte() - tenantId={} auto={} intervallo={}", tenantId, auto, intervallo);
+        if (auto != attuale.getAuto() || intervallo != attuale.getIntervalloMin()) {
+            try {
+                Integer utenteId = null;
+                try {
+                    utenteId = SecurityUtils.getCurrentUtenteId();
+                } catch (RuntimeException e) {
+                    // contesto di sicurezza assente: audit senza utente
+                }
+                auditService.log("settings.sdi_risposte", "TenantSettings", null,
+                        "Verifica automatica risposte SDI: " + (auto ? "attiva ogni " + intervallo + " min" : "spenta")
+                                + " (prima: " + (attuale.getAuto() ? "attiva ogni " + attuale.getIntervalloMin() + " min" : "spenta") + ")",
+                        tenantId, utenteId, null);
+            } catch (RuntimeException e) {
+                log.warn("TenantSettingsService - audit sdi_risposte non registrato per tenantId={}: {}", tenantId, e.getMessage());
+            }
+        }
+        return getSdiRisposte(tenantId);
+    }
+
+    private SdiRisposteEsecuzioneDTO ultimaVerificaSdi(Integer tenantId) {
+        return sdiRisposteEsecuzioneDAO.findByTenantId(tenantId).map(SdiRisposteEsecuzioneDTO::da).orElse(null);
     }
 
     public TenantSettingsDTO getSettings(Integer tenantId) {
@@ -306,6 +372,10 @@ public class TenantSettingsService {
                 .provinciaNascita(s.getProvinciaNascita())
                 .sdiAutoSend(s.getSdiAutoSend())
                 .sdiAbilitato(s.getSdiAbilitato())
+                .sdiRisposteAuto(Boolean.TRUE.equals(s.getSdiRisposteAuto()))
+                .sdiRisposteIntervalloMin(s.getSdiRisposteIntervalloMin() != null && s.getSdiRisposteIntervalloMin() > 0
+                        ? s.getSdiRisposteIntervalloMin() : SDI_RISPOSTE_INTERVALLO_DEFAULT)
+                .sdiRisposteUltima(ultimaVerificaSdi(tenant.getId()))
                 .derogaRicevutaEnabled(s.getDerogaRicevutaEnabled())
                 .numerazioneAutomatica(s.getNumerazioneAutomatica())
                 .alertScadenzeDocumenti(s.getAlertScadenzeDocumenti())

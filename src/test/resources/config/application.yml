@@ -1,0 +1,8 @@
+# Solo test: si somma a src/main/resources/application.yml (Spring Boot legge anche
+# classpath:/config/ con precedenza più alta). Il job delle risposte SDI non parte nei test:
+# con le cartelle reali elaborerebbe /opt/sostitutoincloud/storage/sdi. I test chiamano il
+# tick a mano (SdiRisposteEsecuzioneService.eseguiTick) su cartelle temporanee.
+app:
+  sdi:
+    risposte-job:
+      enabled: false

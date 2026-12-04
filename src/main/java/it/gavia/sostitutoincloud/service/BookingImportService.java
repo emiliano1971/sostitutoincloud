@@ -85,6 +85,7 @@ public class BookingImportService {
     private final BookingService bookingService;
     private final TouristTaxService touristTaxService;
     private final NazioneService nazioneService;
+    private final ImportFileService importFileService;
 
     public BookingImportService(BookingDAO bookingDAO,
                                 PropertyDAO propertyDAO,
@@ -98,7 +99,8 @@ public class BookingImportService {
                                 CodiceFiscaleService codiceFiscaleService,
                                 BookingService bookingService,
                                 TouristTaxService touristTaxService,
-                                NazioneService nazioneService) {
+                                NazioneService nazioneService,
+                                ImportFileService importFileService) {
         this.bookingDAO = bookingDAO;
         this.propertyDAO = propertyDAO;
         this.ownerProfileDAO = ownerProfileDAO;
@@ -112,6 +114,7 @@ public class BookingImportService {
         this.bookingService = bookingService;
         this.touristTaxService = touristTaxService;
         this.nazioneService = nazioneService;
+        this.importFileService = importFileService;
     }
 
     // ── campi di sistema import V2 ─────────────────────────────────────────
@@ -365,235 +368,246 @@ public class BookingImportService {
                                 (a, b) -> b));
         int forzateIt = 0, forzateEst = 0;
 
-        for (BookingImportRowDTO row : cached) {
-            boolean selected;
-            if (byRows) {
-                selected = row.getRowNumber() != null && selectedRowNums.contains(row.getRowNumber());
-            } else if (byIds) {
-                selected = selectedIds.contains(row.getExternalBookingId());
-            } else {
-                selected = true; // nessun filtro → importa tutto
-            }
-            if (!selected) {
-                skipped++;
-                continue;
-            }
-            try {
-                // V2: id immobile/canale già risolti in preview; V1: lookup per codice.
-                Property property = row.getFkPropertyId() != null
-                        ? propertyById.get(row.getFkPropertyId())
-                        : propertyByCode.get(row.getPropertyCode());
-                CanaleOta canale = row.getFkCanaleOtaId() != null
-                        ? canaleById.get(row.getFkCanaleOtaId())
-                        : canaleByCode.get(row.getChannelCode());
-
-                Integer fkPropertyId = property != null ? property.getId() : row.getFkPropertyId();
-                Integer fkCanaleOtaId = canale != null ? canale.getId() : row.getFkCanaleOtaId();
-
-                // Nome ospite: dal merge con il file ospiti se disponibile, altrimenti CLIENTE_NOME del mapping.
-                String guestName = resolveGuestName(row);
-
-                // Tassa di soggiorno: calcolata PRIMA dello split e prima dell'insert, perché
-                // se è inclusa nel lordo va scorporata dalla base di calcolo (è incassata per
-                // conto del Comune, non è reddito del proprietario e non entra nella ritenuta).
-                boolean tassaInclusa = tassaInclusaEffettiva(row.getTouristTaxIncluded(), canale);
-
-                // Importo tassa: quello del file se valorizzato, altrimenti la regola del
-                // comune dell'immobile. Un unico valore per lo scorporo e per il booking:
-                // usarne due diversi lasciava lo split incoerente con l'importo salvato.
-                BigDecimal tassaDaRegola = orZero(touristTaxService.calcolaPerBooking(
-                        tenantId,
-                        property != null ? property.getCity() : null,
-                        row.getCheckinDate(),
-                        row.getNights(),
-                        row.getGuests()));
-                BigDecimal tassa = orZero(row.getTouristTaxAmount()).signum() > 0
-                        ? orZero(row.getTouristTaxAmount())
-                        : tassaDaRegola;
-
-                // Tassa inclusa ma nessuna regola per il comune e nessun importo nel file →
-                // tassa 0: il flag resta true e lo scorporo lascia il lordo invariato.
-                BigDecimal grossPerCalcolo = tassaInclusa && tassa.signum() > 0
-                        ? orZero(row.getGrossAmount()).subtract(tassa)
-                        : orZero(row.getGrossAmount());
-
-                // Calcolo dello split economico tramite le regole del contratto immobile.
-                // La commissione OTA dal CSV è passata come override. Anche l'importo pulizie
-                // dal file va come override, ma solo di pulizie: il cambio biancheria resta
-                // dalla regola. Solo se > 0: il tracciato legacy mette 0 sulle celle vuote e
-                // uno zero forzato annullerebbe la regola pulizie dell'immobile.
-                BigDecimal pulizieDaFile = orZero(row.getCleaningAmount()).signum() > 0
-                        ? row.getCleaningAmount() : null;
-                // Commissione OTA del file: lorda (IVA inclusa, es. Booking.com) o netta (es.
-                // Airbnb) secondo il canale. Senza canale: lorda, il comportamento di prima.
-                // Riguarda solo la commissione: le pulizie dal file restano lorde.
-                boolean commissioneIvata = canale == null || !Boolean.FALSE.equals(canale.getCommissioneIvata());
-                // Valore grezzo del file, prima di qualsiasi trasformazione IVA (riconciliazione)
-                BigDecimal commissioneOriginale = row.getOtaCommissionAmount();
-                ContrattoCalcoloResult calcolo = contrattoCalcolatore.calcola(
-                        tenantId,
-                        fkPropertyId,
-                        fkCanaleOtaId,
-                        grossPerCalcolo,
-                        row.getOtaCommissionAmount(),  // override dal CSV
-                        null,                          // cleaningOverride legacy: non usato
-                        pulizieDaFile,                 // pulizie dal file, se presenti
-                        null,                          // cambio biancheria dalle regole
-                        null,                          // provvigione PM dalle regole
-                        row.getNights(),
-                        row.getGuests(),
-                        // Nessuna voce extra: la prenotazione nasce ora, non ha ancora righe split
-                        List.of(),
-                        // Importi del file = LORDI (se ne scorpora l'IVA)...
-                        true,
-                        // ...salvo la commissione OTA di un canale che la dà netta
-                        !commissioneIvata);
-
-                if (calcolo.getWarnings() != null && !calcolo.getWarnings().isEmpty()) {
-                    calcolo.getWarnings().forEach(w ->
-                            log.warn("BookingImportService.confirm() - booking {}: {}",
-                                    row.getExternalBookingId(), w));
+        // Archivio dei file originali (solo tenant con import_archivio_abilitato): scritti PRIMA
+        // di qualunque insert, così se il salvataggio fallisce l'import si blocca senza scrivere
+        // nulla; resi definitivi dopo il ciclo solo se almeno una prenotazione è stata importata.
+        ImportFileService.Preparazione archivio = importFileService.prepara(tenantId, dto.getImportSessionId());
+        try {
+            for (BookingImportRowDTO row : cached) {
+                boolean selected;
+                if (byRows) {
+                    selected = row.getRowNumber() != null && selectedRowNums.contains(row.getRowNumber());
+                } else if (byIds) {
+                    selected = selectedIds.contains(row.getExternalBookingId());
+                } else {
+                    selected = true; // nessun filtro → importa tutto
                 }
-
-                // CF ospite: quello del file (o calcolato in preview) ha la precedenza. Per gli
-                // stranieri senza CF il codice fittizio si genera QUI e non in preview: il
-                // progressivo EST conta le righe già presenti a DB, quindi assegnandolo appena
-                // prima dell'insert ogni prenotazione ne riceve uno distinto.
-                String cfOspite = row.getGuestTaxCode();
-                String guestCountry = row.getGuestCountry();
-                String guestPaeseIso = row.getGuestPaeseIso();
-
-                // Nazione forzata in anteprima: sostituisce quella del file e invalida il CF
-                // dell'altro tipo. Le righe in cache non vengono modificate.
-                String forzatura = forzatureMap.get(row.getRowNumber());
-                if (FORZA_ITALIANO.equals(forzatura)) {
-                    forzateIt++;
-                    guestCountry = NAZIONE_ITALIA;
-                    guestPaeseIso = "IT";
-                    if (!blank(cfOspite) && cfOspite.startsWith("EST")) {
-                        cfOspite = null;
-                    }
-                    // CF ricalcolato solo se l'anagrafica è completa; altrimenti resta vuoto
-                    if (blank(cfOspite)) {
-                        LocalDate nascita = parseDateSafe(row.getGuestBirthDate());
-                        cfOspite = nascita == null || blank(row.getGuestBirthPlace()) ? null
-                                : codiceFiscaleService.calcolaSafe(row.getGuestLastName(), row.getGuestFirstName(),
-                                        nascita, normalizzaSesso(row.getGuestGender()), row.getGuestBirthPlace())
-                                .orElse(null);
-                    }
-                    log.debug("BookingImportService.confirm() - booking {}: forzato italiano, CF={}",
-                            row.getExternalBookingId(), cfOspite);
-                } else if (FORZA_ESTERO.equals(forzatura)) {
-                    forzateEst++;
-                    // Il paese estero risolto in anteprima resta; se era italiano o assente si passa
-                    // allo straniero generico senza paese ISO (invio SDI bloccato finché non si indica).
-                    if (guestPaeseIso == null || "IT".equals(guestPaeseIso)) {
-                        guestPaeseIso = null;
-                        if (!NazioneUtils.isNazioneEstera(guestCountry)) guestCountry = NAZIONE_ESTERO_GENERICO;
-                    }
-                    // CF italiano (16 caratteri, non EST) azzerato: si genera il CF fittizio estero
-                    if (!blank(cfOspite) && !cfOspite.startsWith("EST") && cfOspite.trim().length() == 16) {
-                        cfOspite = null;
-                    }
-                    log.debug("BookingImportService.confirm() - booking {}: forzato estero",
-                            row.getExternalBookingId());
+                if (!selected) {
+                    skipped++;
+                    continue;
                 }
+                try {
+                    // V2: id immobile/canale già risolti in preview; V1: lookup per codice.
+                    Property property = row.getFkPropertyId() != null
+                            ? propertyById.get(row.getFkPropertyId())
+                            : propertyByCode.get(row.getPropertyCode());
+                    CanaleOta canale = row.getFkCanaleOtaId() != null
+                            ? canaleById.get(row.getFkCanaleOtaId())
+                            : canaleByCode.get(row.getChannelCode());
 
-                if (blank(cfOspite) && NazioneUtils.isNazioneEstera(guestCountry)) {
-                    cfOspite = codiceFiscaleService.generaCfEstero(tenantId, Year.now().getValue());
-                    log.debug("BookingImportService.confirm() - booking {}: CF fittizio estero {} (nazione={})",
-                            row.getExternalBookingId(), cfOspite, guestCountry);
+                    Integer fkPropertyId = property != null ? property.getId() : row.getFkPropertyId();
+                    Integer fkCanaleOtaId = canale != null ? canale.getId() : row.getFkCanaleOtaId();
+
+                    // Nome ospite: dal merge con il file ospiti se disponibile, altrimenti CLIENTE_NOME del mapping.
+                    String guestName = resolveGuestName(row);
+
+                    // Tassa di soggiorno: calcolata PRIMA dello split e prima dell'insert, perché
+                    // se è inclusa nel lordo va scorporata dalla base di calcolo (è incassata per
+                    // conto del Comune, non è reddito del proprietario e non entra nella ritenuta).
+                    boolean tassaInclusa = tassaInclusaEffettiva(row.getTouristTaxIncluded(), canale);
+
+                    // Importo tassa: quello del file se valorizzato, altrimenti la regola del
+                    // comune dell'immobile. Un unico valore per lo scorporo e per il booking:
+                    // usarne due diversi lasciava lo split incoerente con l'importo salvato.
+                    BigDecimal tassaDaRegola = orZero(touristTaxService.calcolaPerBooking(
+                            tenantId,
+                            property != null ? property.getCity() : null,
+                            row.getCheckinDate(),
+                            row.getNights(),
+                            row.getGuests()));
+                    BigDecimal tassa = orZero(row.getTouristTaxAmount()).signum() > 0
+                            ? orZero(row.getTouristTaxAmount())
+                            : tassaDaRegola;
+
+                    // Tassa inclusa ma nessuna regola per il comune e nessun importo nel file →
+                    // tassa 0: il flag resta true e lo scorporo lascia il lordo invariato.
+                    BigDecimal grossPerCalcolo = tassaInclusa && tassa.signum() > 0
+                            ? orZero(row.getGrossAmount()).subtract(tassa)
+                            : orZero(row.getGrossAmount());
+
+                    // Calcolo dello split economico tramite le regole del contratto immobile.
+                    // La commissione OTA dal CSV è passata come override. Anche l'importo pulizie
+                    // dal file va come override, ma solo di pulizie: il cambio biancheria resta
+                    // dalla regola. Solo se > 0: il tracciato legacy mette 0 sulle celle vuote e
+                    // uno zero forzato annullerebbe la regola pulizie dell'immobile.
+                    BigDecimal pulizieDaFile = orZero(row.getCleaningAmount()).signum() > 0
+                            ? row.getCleaningAmount() : null;
+                    // Commissione OTA del file: lorda (IVA inclusa, es. Booking.com) o netta (es.
+                    // Airbnb) secondo il canale. Senza canale: lorda, il comportamento di prima.
+                    // Riguarda solo la commissione: le pulizie dal file restano lorde.
+                    boolean commissioneIvata = canale == null || !Boolean.FALSE.equals(canale.getCommissioneIvata());
+                    // Valore grezzo del file, prima di qualsiasi trasformazione IVA (riconciliazione)
+                    BigDecimal commissioneOriginale = row.getOtaCommissionAmount();
+                    ContrattoCalcoloResult calcolo = contrattoCalcolatore.calcola(
+                            tenantId,
+                            fkPropertyId,
+                            fkCanaleOtaId,
+                            grossPerCalcolo,
+                            row.getOtaCommissionAmount(),  // override dal CSV
+                            null,                          // cleaningOverride legacy: non usato
+                            pulizieDaFile,                 // pulizie dal file, se presenti
+                            null,                          // cambio biancheria dalle regole
+                            null,                          // provvigione PM dalle regole
+                            row.getNights(),
+                            row.getGuests(),
+                            // Nessuna voce extra: la prenotazione nasce ora, non ha ancora righe split
+                            List.of(),
+                            // Importi del file = LORDI (se ne scorpora l'IVA)...
+                            true,
+                            // ...salvo la commissione OTA di un canale che la dà netta
+                            !commissioneIvata);
+
+                    if (calcolo.getWarnings() != null && !calcolo.getWarnings().isEmpty()) {
+                        calcolo.getWarnings().forEach(w ->
+                                log.warn("BookingImportService.confirm() - booking {}: {}",
+                                        row.getExternalBookingId(), w));
+                    }
+
+                    // CF ospite: quello del file (o calcolato in preview) ha la precedenza. Per gli
+                    // stranieri senza CF il codice fittizio si genera QUI e non in preview: il
+                    // progressivo EST conta le righe già presenti a DB, quindi assegnandolo appena
+                    // prima dell'insert ogni prenotazione ne riceve uno distinto.
+                    String cfOspite = row.getGuestTaxCode();
+                    String guestCountry = row.getGuestCountry();
+                    String guestPaeseIso = row.getGuestPaeseIso();
+
+                    // Nazione forzata in anteprima: sostituisce quella del file e invalida il CF
+                    // dell'altro tipo. Le righe in cache non vengono modificate.
+                    String forzatura = forzatureMap.get(row.getRowNumber());
+                    if (FORZA_ITALIANO.equals(forzatura)) {
+                        forzateIt++;
+                        guestCountry = NAZIONE_ITALIA;
+                        guestPaeseIso = "IT";
+                        if (!blank(cfOspite) && cfOspite.startsWith("EST")) {
+                            cfOspite = null;
+                        }
+                        // CF ricalcolato solo se l'anagrafica è completa; altrimenti resta vuoto
+                        if (blank(cfOspite)) {
+                            LocalDate nascita = parseDateSafe(row.getGuestBirthDate());
+                            cfOspite = nascita == null || blank(row.getGuestBirthPlace()) ? null
+                                    : codiceFiscaleService.calcolaSafe(row.getGuestLastName(), row.getGuestFirstName(),
+                                            nascita, normalizzaSesso(row.getGuestGender()), row.getGuestBirthPlace())
+                                    .orElse(null);
+                        }
+                        log.debug("BookingImportService.confirm() - booking {}: forzato italiano, CF={}",
+                                row.getExternalBookingId(), cfOspite);
+                    } else if (FORZA_ESTERO.equals(forzatura)) {
+                        forzateEst++;
+                        // Il paese estero risolto in anteprima resta; se era italiano o assente si passa
+                        // allo straniero generico senza paese ISO (invio SDI bloccato finché non si indica).
+                        if (guestPaeseIso == null || "IT".equals(guestPaeseIso)) {
+                            guestPaeseIso = null;
+                            if (!NazioneUtils.isNazioneEstera(guestCountry)) guestCountry = NAZIONE_ESTERO_GENERICO;
+                        }
+                        // CF italiano (16 caratteri, non EST) azzerato: si genera il CF fittizio estero
+                        if (!blank(cfOspite) && !cfOspite.startsWith("EST") && cfOspite.trim().length() == 16) {
+                            cfOspite = null;
+                        }
+                        log.debug("BookingImportService.confirm() - booking {}: forzato estero",
+                                row.getExternalBookingId());
+                    }
+
+                    if (blank(cfOspite) && NazioneUtils.isNazioneEstera(guestCountry)) {
+                        cfOspite = codiceFiscaleService.generaCfEstero(tenantId, Year.now().getValue());
+                        log.debug("BookingImportService.confirm() - booking {}: CF fittizio estero {} (nazione={})",
+                                row.getExternalBookingId(), cfOspite, guestCountry);
+                    }
+
+                    // Regime fiscale fotografato dal proprietario dell'immobile: l'owner può
+                    // cambiarlo in seguito, la prenotazione resta legata a quello di oggi.
+                    Integer fkRegimeFiscaleId = property != null && property.getFkOwnerId() != null
+                            ? ownerProfileDAO.findById(property.getFkOwnerId())
+                                    .map(OwnerProfile::getFkRegimeFiscaleId)
+                                    .orElse(null)
+                            : null;
+
+                    Booking booking = Booking.builder()
+                            .fkTenantId(tenantId)
+                            .fkPropertyId(fkPropertyId)
+                            .fkOwnerId(property != null ? property.getFkOwnerId() : null)
+                            .fkRegimeFiscaleId(fkRegimeFiscaleId)
+                            .fkCanaleOtaId(fkCanaleOtaId)
+                            .externalBookingId(row.getExternalBookingId())
+                            .guestName(guestName)
+                            .guestTaxCode(cfOspite)
+                            // Anagrafica ospite letta dal file ospiti: da persistere già all'import.
+                            // normalizzaSesso è idempotente: copre anche le righe di sessioni
+                            // create prima della normalizzazione in lettura.
+                            .guestBirthDate(parseDateSafe(row.getGuestBirthDate()))
+                            .guestSesso(normalizzaSesso(row.getGuestGender()))
+                            .guestBirthPlace(row.getGuestBirthPlace())
+                            // Il Belfiore non è nel tracciato: si ricava dal CF (posizioni 12-15).
+                            .guestBirthBelfiore(belfioreDaCf(cfOspite))
+                            .guestDocType(row.getGuestDocType())
+                            .guestDocNumber(row.getGuestDocNumber())
+                            .guestCountry(guestCountry)
+                            .guestPaeseIso(guestPaeseIso)
+                            // Paese di nascita: solo informativo, nessun effetto su fattura, SDI e CF
+                            .guestPaeseNascitaIso(row.getGuestPaeseNascitaIso())
+                            .guestCitta(CittaUtils.normalizza(row.getGuestCitta()))
+                            .guestAddress(row.getGuestAddress())
+                            .guestPhone(row.getGuestPhone())
+                            .guestEmail(EmailUtils.normalizza(row.getGuestEmail()))
+                            .checkinDate(row.getCheckinDate())
+                            .checkoutDate(row.getCheckoutDate())
+                            .nights(row.getNights())
+                            .guests(row.getGuests())
+                            .grossAmount(row.getGrossAmount())
+                            .otaCommissionAmount(calcolo.getOtaCommissionAmount())
+                            .cleaningAmount(calcolo.getCleaningAmount())
+                            .pmFeeAmount(calcolo.getPmFeeAmount())
+                            .ownerNetAmount(calcolo.getOwnerNetAmount())
+                            .withholdingAmount(calcolo.getWithholdingAmount())
+                            .aliquotaRitenuta(calcolo.getAliquotaRitenuta())
+                            // Stesso importo usato per lo scorporo del lordo (vedi sopra).
+                            .touristTaxAmount(tassa)
+                            .touristTaxIncludedInGross(tassaInclusa)
+                            .touristTaxCollection(canale != null
+                                    ? canale.getTouristTaxCollection() : "contanti")
+                            .fkStatoPrenotazioneId(statoImportedId)
+                            .paymentStatus("pending")
+                            .settlementStatus("pending")
+                            .build();
+                    Booking saved = bookingDAO.insert(booking);
+                    // La tassa di soggiorno è già nel booking: calcolata prima dello split, non
+                    // serve più l'UPDATE dopo l'insert.
+                    // Avanzamento automatico dello stato in base ai dati disponibili (imported/enriched/ready)
+                    bookingService.aggiornaStato(saved.getId());
+                    // Righe split economico + total_costi_pm. Righe OTA e pulizie 'import' se
+                    // l'importo arriva dal file (passato come override al calcolatore), altrimenti
+                    // 'calcolato' (cambio biancheria: regola, oppure 'manuale' se manca la regola).
+                    // L'import parte da una richiesta autenticata: l'utente è quello che conferma.
+                    bookingService.popolaSplitEconomico(
+                            saved.getId(),
+                            tenantId,
+                            calcolo,
+                            tassa,
+                            tassaInclusa,
+                            canale != null ? canale.getNome() : null,
+                            SecurityUtils.getCurrentUtenteId(),
+                            row.getOtaCommissionAmount() != null ? "import" : "calcolato",
+                            pulizieDaFile != null ? "import" : "calcolato",
+                            calcolo.getFkRegolaCambioBiancheriaId() != null ? "calcolato" : "manuale",
+                            "calcolato",
+                            // tassa dal file (vedi sopra) → 'import': il dettaglio la ripassa come
+                            // override e le PATCH successive non la rimpiazzano con la regola
+                            orZero(row.getTouristTaxAmount()).signum() > 0 ? "import" : "calcolato",
+                            commissioneOriginale);
+                    imported++;
+                } catch (Exception e) {
+                    errors++;
+                    errorMessages.add(row.getExternalBookingId() + ": " + e.getMessage());
+                    log.error("Errore import booking {}: {}", row.getExternalBookingId(), e.getMessage());
                 }
-
-                // Regime fiscale fotografato dal proprietario dell'immobile: l'owner può
-                // cambiarlo in seguito, la prenotazione resta legata a quello di oggi.
-                Integer fkRegimeFiscaleId = property != null && property.getFkOwnerId() != null
-                        ? ownerProfileDAO.findById(property.getFkOwnerId())
-                                .map(OwnerProfile::getFkRegimeFiscaleId)
-                                .orElse(null)
-                        : null;
-
-                Booking booking = Booking.builder()
-                        .fkTenantId(tenantId)
-                        .fkPropertyId(fkPropertyId)
-                        .fkOwnerId(property != null ? property.getFkOwnerId() : null)
-                        .fkRegimeFiscaleId(fkRegimeFiscaleId)
-                        .fkCanaleOtaId(fkCanaleOtaId)
-                        .externalBookingId(row.getExternalBookingId())
-                        .guestName(guestName)
-                        .guestTaxCode(cfOspite)
-                        // Anagrafica ospite letta dal file ospiti: da persistere già all'import.
-                        // normalizzaSesso è idempotente: copre anche le righe di sessioni
-                        // create prima della normalizzazione in lettura.
-                        .guestBirthDate(parseDateSafe(row.getGuestBirthDate()))
-                        .guestSesso(normalizzaSesso(row.getGuestGender()))
-                        .guestBirthPlace(row.getGuestBirthPlace())
-                        // Il Belfiore non è nel tracciato: si ricava dal CF (posizioni 12-15).
-                        .guestBirthBelfiore(belfioreDaCf(cfOspite))
-                        .guestDocType(row.getGuestDocType())
-                        .guestDocNumber(row.getGuestDocNumber())
-                        .guestCountry(guestCountry)
-                        .guestPaeseIso(guestPaeseIso)
-                        // Paese di nascita: solo informativo, nessun effetto su fattura, SDI e CF
-                        .guestPaeseNascitaIso(row.getGuestPaeseNascitaIso())
-                        .guestCitta(CittaUtils.normalizza(row.getGuestCitta()))
-                        .guestAddress(row.getGuestAddress())
-                        .guestPhone(row.getGuestPhone())
-                        .guestEmail(EmailUtils.normalizza(row.getGuestEmail()))
-                        .checkinDate(row.getCheckinDate())
-                        .checkoutDate(row.getCheckoutDate())
-                        .nights(row.getNights())
-                        .guests(row.getGuests())
-                        .grossAmount(row.getGrossAmount())
-                        .otaCommissionAmount(calcolo.getOtaCommissionAmount())
-                        .cleaningAmount(calcolo.getCleaningAmount())
-                        .pmFeeAmount(calcolo.getPmFeeAmount())
-                        .ownerNetAmount(calcolo.getOwnerNetAmount())
-                        .withholdingAmount(calcolo.getWithholdingAmount())
-                        .aliquotaRitenuta(calcolo.getAliquotaRitenuta())
-                        // Stesso importo usato per lo scorporo del lordo (vedi sopra).
-                        .touristTaxAmount(tassa)
-                        .touristTaxIncludedInGross(tassaInclusa)
-                        .touristTaxCollection(canale != null
-                                ? canale.getTouristTaxCollection() : "contanti")
-                        .fkStatoPrenotazioneId(statoImportedId)
-                        .paymentStatus("pending")
-                        .settlementStatus("pending")
-                        .build();
-                Booking saved = bookingDAO.insert(booking);
-                // La tassa di soggiorno è già nel booking: calcolata prima dello split, non
-                // serve più l'UPDATE dopo l'insert.
-                // Avanzamento automatico dello stato in base ai dati disponibili (imported/enriched/ready)
-                bookingService.aggiornaStato(saved.getId());
-                // Righe split economico + total_costi_pm. Righe OTA e pulizie 'import' se
-                // l'importo arriva dal file (passato come override al calcolatore), altrimenti
-                // 'calcolato' (cambio biancheria: regola, oppure 'manuale' se manca la regola).
-                // L'import parte da una richiesta autenticata: l'utente è quello che conferma.
-                bookingService.popolaSplitEconomico(
-                        saved.getId(),
-                        tenantId,
-                        calcolo,
-                        tassa,
-                        tassaInclusa,
-                        canale != null ? canale.getNome() : null,
-                        SecurityUtils.getCurrentUtenteId(),
-                        row.getOtaCommissionAmount() != null ? "import" : "calcolato",
-                        pulizieDaFile != null ? "import" : "calcolato",
-                        calcolo.getFkRegolaCambioBiancheriaId() != null ? "calcolato" : "manuale",
-                        "calcolato",
-                        // tassa dal file (vedi sopra) → 'import': il dettaglio la ripassa come
-                        // override e le PATCH successive non la rimpiazzano con la regola
-                        orZero(row.getTouristTaxAmount()).signum() > 0 ? "import" : "calcolato",
-                        commissioneOriginale);
-                imported++;
-            } catch (Exception e) {
-                errors++;
-                errorMessages.add(row.getExternalBookingId() + ": " + e.getMessage());
-                log.error("Errore import booking {}: {}", row.getExternalBookingId(), e.getMessage());
             }
+        } catch (RuntimeException e) {
+            importFileService.annulla(archivio);
+            throw e;
         }
+        importFileService.finalizza(archivio, imported);
 
         importSessionCache.remove(dto.getImportSessionId());
+        importSessionCache.removeOrigine(dto.getImportSessionId());
         if (!forzatureMap.isEmpty()) {
             log.info("BookingImportService.confirm() - forzature applicate: {} IT, {} EST", forzateIt, forzateEst);
         }
@@ -800,6 +814,9 @@ public class BookingImportService {
 
         String sessionId = UUID.randomUUID().toString();
         importSessionCache.store(sessionId, nuoveRows);
+        // File raw da cui nasce l'anteprima: alla conferma servono all'archivio import
+        importSessionCache.storeOrigine(sessionId, bookingSessionId,
+                guestSessionId != null && !guestSessionId.isBlank() ? guestSessionId : null);
 
         log.info("BookingImportService.previewWithMapping() - tenantId={} file={} rows={} new={} dupe={} err={} warn={} excluded={} previewWarnings={}",
                 tenantId, fileName, bookingTable.rows().size(), newCount, dupeCount, errorCount, warningCount,

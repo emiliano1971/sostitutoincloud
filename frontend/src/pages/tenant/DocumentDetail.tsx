@@ -775,6 +775,13 @@ const DocumentDetail = () => {
                 )}
               </div>
             )}
+            {/* Testi dell'XML adattati ai caratteri ammessi dallo SDI (errore 00200): solo avviso, invio possibile */}
+            {doc.sdiAvvisoTesto && (
+              <div className="flex items-start gap-1.5 rounded-md border border-yellow-200 bg-yellow-50 px-3 py-2 text-xs text-yellow-800">
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                <span>{doc.sdiAvvisoTesto}</span>
+              </div>
+            )}
             {sdiTrasmesso ? (
               <>
                 <div className="flex flex-wrap items-center gap-2">
@@ -849,7 +856,6 @@ const DocumentDetail = () => {
                   <EsitoSdiDocumento
                     documentId={doc.id}
                     puoModificare={isTenantAdmin}
-                    sdiDisabilitato={sdiDisabilitato}
                     onApplicato={async () => setDoc(await getDocumentById(doc.id))}
                   />
                 )}

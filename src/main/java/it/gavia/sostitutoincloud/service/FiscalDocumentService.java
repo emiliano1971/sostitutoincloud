@@ -328,7 +328,8 @@ public class FiscalDocumentService {
         if (f.getMese() != null && (f.getMese() < 1 || f.getMese() > 12)) {
             throw new IllegalArgumentException("Mese non valido: " + f.getMese() + " (ammesso 1..12)");
         }
-        String statoFilter = f.getStato();
+        Set<String> statiFiltro = valoriFiltro(f.getStato());
+        Set<String> tipiFiltro = valoriFiltro(f.getTipo());
         Integer ownerId = f.getOwnerId();
         LookupMaps lookup = buildLookupMaps(tenantId);
         java.util.function.Predicate<FiscalDocument> filtroRicevute = filtroFiscale(tenantId, f.getFiltroFiscale(), lookup);
@@ -372,9 +373,9 @@ public class FiscalDocumentService {
 
         List<DocumentListDTO> result = docs.stream()
                 .filter(d -> {
-                    if (statoFilter != null) {
+                    if (!statiFiltro.isEmpty()) {
                         StatoDocumento stato = lookup.statiById().get(d.getFkStatoDocumentoId());
-                        return stato != null && statoFilter.equalsIgnoreCase(stato.getCodice());
+                        return stato != null && statiFiltro.contains(stato.getCodice().toLowerCase(java.util.Locale.ROOT));
                     }
                     return true;
                 })
@@ -384,9 +385,9 @@ public class FiscalDocumentService {
                     return ownerId.equals(d.getFkOwnerId());
                 })
                 .filter(d -> {
-                    if (f.getTipo() == null || f.getTipo().isBlank()) return true;
+                    if (tipiFiltro.isEmpty()) return true;
                     TipoDocumento t = lookup.tipiById().get(d.getFkTipoDocumentoId());
-                    return t != null && f.getTipo().equals(t.getCodice());
+                    return t != null && tipiFiltro.contains(t.getCodice().toLowerCase(java.util.Locale.ROOT));
                 })
                 .filter(d -> f.getDataFrom() == null
                         || (d.getIssueDate() != null && !d.getIssueDate().isBefore(f.getDataFrom())))
@@ -478,6 +479,19 @@ public class FiscalDocumentService {
      * Prenotazione → documento non annullato del tipo indicato; se più d'uno (anomalia) il più
      * recente per created_at, poi id.
      */
+    /**
+     * Codici di un filtro stato/tipo: uno solo o più separati da virgola (es. stato
+     * "rejected,error" per la card "Esito KO", tipo "fattura,nota_credito" per "Da inviare").
+     * null/vuoto = nessun filtro.
+     */
+    static Set<String> valoriFiltro(String valore) {
+        if (valore == null || valore.isBlank()) return Set.of();
+        return java.util.Arrays.stream(valore.split(","))
+                .map(s -> s.trim().toLowerCase(java.util.Locale.ROOT))
+                .filter(s -> !s.isEmpty())
+                .collect(Collectors.toUnmodifiableSet());
+    }
+
     private Map<Integer, FiscalDocument> attivoPiuRecentePerBooking(List<FiscalDocument> docs, String codiceTipo,
                                                                      LookupMaps lookup) {
         Comparator<FiscalDocument> recente = Comparator
@@ -703,6 +717,18 @@ public class FiscalDocumentService {
         return sdiXmlService.motivoBloccoInvio(booking);
     }
 
+    /**
+     * Testi adattati ai caratteri ammessi dallo SDI, per fattura/NDC non ancora trasmessa
+     * (stessi stati di sdiBloccoMotivo). XML costruito in memoria: nessun progressivo, nessuna scrittura.
+     */
+    private String sdiAvvisoTesto(Integer tenantId, Integer documentId, TipoDocumento tipo, StatoDocumento stato,
+                                  Booking booking) {
+        if (tipo == null || booking == null) return null;
+        if (!"fattura".equals(tipo.getCodice()) && !"nota_credito".equals(tipo.getCodice())) return null;
+        if (stato != null && STATI_SENZA_BLOCCO_SDI.contains(stato.getCodice())) return null;
+        return sdiXmlService.avvisoTestoXml(tenantId, documentId);
+    }
+
     public Optional<DocumentDetailDTO> findById(Integer tenantId, Integer documentId) {
         Optional<FiscalDocument> opt = fiscalDocumentDAO.findById(documentId);
         if (opt.isEmpty() || !tenantId.equals(opt.get().getFkTenantId())) {
@@ -756,6 +782,7 @@ public class FiscalDocumentService {
                 .sdiSentAt(doc.getSdiSentAt())
                 .sdiErrorMsg(doc.getSdiErrorMsg())
                 .sdiBloccoMotivo(sdiBloccoMotivo(tipo, stato, booking))
+                .sdiAvvisoTesto(sdiAvvisoTesto(tenantId, doc.getId(), tipo, stato, booking))
                 .emailInviataAt(doc.getEmailInviataAt())
                 .emailInviataA(doc.getEmailInviataA())
                 .sdiManualeAnnullatoAt(doc.getSdiManualeAnnullatoAt())

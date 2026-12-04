@@ -14,6 +14,7 @@ import it.gavia.sostitutoincloud.model.CuRecord;
 import it.gavia.sostitutoincloud.model.OwnerProfile;
 import it.gavia.sostitutoincloud.model.Property;
 import it.gavia.sostitutoincloud.model.Tenant;
+import it.gavia.sostitutoincloud.util.PdfFont;
 import it.gavia.sostitutoincloud.util.PdfTemplateLoader;
 import lombok.extern.log4j.Log4j2;
 import org.apache.pdfbox.Loader;
@@ -127,7 +128,9 @@ public class CuPdfService {
             if (acroForm == null) {
                 throw new IllegalStateException("Il modello CU non contiene campi AcroForm");
             }
-            for (Map.Entry<String, String> campo : campiAcroForm(dto).entrySet()) {
+            // Font Unicode incorporato per tutti i campi (Helvetica WinAnsi non ha č, ū, cirillico…)
+            Map<String, String> valori = PdfFont.applicaAModulo(doc, acroForm, campiAcroForm(dto), "CU id=" + cuRecordId);
+            for (Map.Entry<String, String> campo : valori.entrySet()) {
                 // Campi senza valore lasciati vuoti: il modello va stampato in bianco dove non applicabile.
                 if (campo.getValue() == null || campo.getValue().isBlank()) {
                     continue;

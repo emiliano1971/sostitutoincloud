@@ -131,7 +131,8 @@ const DocumentsList = () => {
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [isProcessingSdi, setIsProcessingSdi] = useState(false);
-  // Trasmissione SDI del tenant: se false "Invia a SDI" e "Verifica risposte SDI" disabilitati
+  // Trasmissione SDI del tenant: se false "Invia a SDI" disabilitato ("Verifica risposte SDI" no:
+  // leggere le risposte non trasmette nulla)
   const sdiAbilitato = useSdiAbilitato();
   // "Verifica risposte SDI": il backend lo riserva a tenant_admin (e super_admin), il pm_user
   // riceverebbe 403
@@ -437,14 +438,17 @@ const DocumentsList = () => {
       const r = await elaboraRisposteSdi();
       const parti = [`${r.accettati} accettati`, `${r.scartati} scartati`];
       if (r.metadati > 0) parti.push(`${r.metadati} metadati`);
+      if (r.nonAbbinati > 0) parti.push(`${r.nonAbbinati} non abbinati`);
       if (r.errori > 0) parti.push(`${r.errori} errori`);
       toast({ title: `Elaborati ${r.elaborati}`, description: parti.join(', ') });
       if (r.dettagli && r.dettagli.length > 0) setSdiDettagli(r.dettagli);
       setReloadKey(k => k + 1);
     } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Errore imprevisto';
       toast({
-        title: 'Errore elaborazione risposte SDI',
-        description: err instanceof Error ? err.message : 'Errore imprevisto',
+        // 409: verifica automatica, "Applica" o "Carica" in corso sullo stesso tenant
+        title: msg.startsWith('Operazione già in corso') ? 'Verifica non avviata' : 'Errore elaborazione risposte SDI',
+        description: msg,
         variant: 'destructive',
       });
     } finally {
@@ -508,6 +512,8 @@ const DocumentsList = () => {
                 { key: 'fattura', label: 'Fatture' },
                 { key: 'ricevuta', label: 'Ricevute' },
                 { key: 'nota_credito', label: 'Note di credito' },
+                // Filtro composto della card "Fatture da inviare SDI": la pill compare solo se attivo
+                ...(tipoFilter === 'fattura,nota_credito' ? [{ key: 'fattura,nota_credito', label: 'Fatture e NDC' }] : []),
               ].map(t => (
                 <Button
                   key={t.key || 'tutti'}
@@ -529,23 +535,25 @@ const DocumentsList = () => {
                 <SelectItem value="sent_sdi">Inviato SDI</SelectItem>
                 <SelectItem value="accepted">Accettato</SelectItem>
                 <SelectItem value="rejected">Rifiutato</SelectItem>
+                <SelectItem value="error">Errore</SelectItem>
+                {/* Più stati insieme (backend: codici separati da virgola), dalla card "Esito KO" */}
+                <SelectItem value="rejected,error">Esito KO</SelectItem>
               </SelectContent>
             </Select>
+            {/* Non dipende da sdiAbilitato: leggere le risposte non trasmette nulla (migration 046) */}
             {puoElaborareRisposte && (
-              <SdiDisabilitatoTooltip disabilitato={sdiDisabilitato}>
-                <Button
-                  variant="outline"
-                  className="gap-2"
-                  onClick={handleElaboraRisposte}
-                  disabled={isProcessingSdi || sdiDisabilitato}
-                  title={sdiDisabilitato ? undefined : 'Legge le ricevute SDI ricevute e aggiorna lo stato dei documenti'}
-                >
-                  {isProcessingSdi
-                    ? <Loader2 className="h-4 w-4 animate-spin" />
-                    : <RefreshCw className="h-4 w-4" />}
-                  {isProcessingSdi ? 'Elaborazione…' : 'Verifica risposte SDI'}
-                </Button>
-              </SdiDisabilitatoTooltip>
+              <Button
+                variant="outline"
+                className="gap-2"
+                onClick={handleElaboraRisposte}
+                disabled={isProcessingSdi}
+                title="Legge le ricevute SDI ricevute e aggiorna lo stato dei documenti"
+              >
+                {isProcessingSdi
+                  ? <Loader2 className="h-4 w-4 animate-spin" />
+                  : <RefreshCw className="h-4 w-4" />}
+                {isProcessingSdi ? 'Elaborazione…' : 'Verifica risposte SDI'}
+              </Button>
             )}
           </div>
 

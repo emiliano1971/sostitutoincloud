@@ -20,6 +20,11 @@ export interface DocumentListItem {
   sdiErrorMsg?: string;
   /** Fattura/NDC non ancora trasmessa: motivo del blocco dell'invio SDI (dati ospite), assente se inviabile. */
   sdiBloccoMotivo?: string;
+  /**
+   * Fattura/NDC non ancora trasmessa: testi dell'XML adattati ai caratteri ammessi dallo SDI
+   * (es. "Cognome ospite 'Mihelič' → 'Mihelic'"). Solo avviso: l'invio resta possibile.
+   */
+  sdiAvvisoTesto?: string;
   /** Ultimo invio email accettato dal server SMTP (non la consegna); assente se mai inviato. */
   emailInviataAt?: string;
   emailInviataA?: string;
@@ -563,7 +568,12 @@ export interface SdiElaborazioneResult {
   accettati: number;
   scartati: number;
   metadati: number;
+  /** File non elaborati o con errore (non abbinati compresi). */
   errori: number;
+  /** Di cui spostati in non_abbinati. */
+  nonAbbinati: number;
+  /** Errore che ha impedito l'elaborazione (cartella incoming assente o illeggibile). */
+  errore?: string;
   dettagli: string[];
 }
 

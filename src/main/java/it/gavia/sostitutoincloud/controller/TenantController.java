@@ -1,5 +1,6 @@
 package it.gavia.sostitutoincloud.controller;
 
+import it.gavia.sostitutoincloud.dto.settings.SdiRisposteConfigDTO;
 import it.gavia.sostitutoincloud.dto.tenant.TenantCreateDTO;
 import it.gavia.sostitutoincloud.dto.tenant.TenantDetailDTO;
 import it.gavia.sostitutoincloud.dto.tenant.TenantListDTO;
@@ -8,6 +9,7 @@ import it.gavia.sostitutoincloud.dto.tenant.TenantUpdateDTO;
 import it.gavia.sostitutoincloud.dto.user.UtenteCreateDTO;
 import it.gavia.sostitutoincloud.dto.user.UtenteListDTO;
 import it.gavia.sostitutoincloud.service.TenantService;
+import it.gavia.sostitutoincloud.service.TenantSettingsService;
 import it.gavia.sostitutoincloud.service.UserManagementService;
 import lombok.extern.log4j.Log4j2;
 import org.springframework.http.HttpStatus;
@@ -25,11 +27,51 @@ public class TenantController {
 
     private final TenantService tenantService;
     private final UserManagementService userManagementService;
+    private final TenantSettingsService tenantSettingsService;
 
     public TenantController(TenantService tenantService,
-                            UserManagementService userManagementService) {
+                            UserManagementService userManagementService,
+                            TenantSettingsService tenantSettingsService) {
         this.tenantService = tenantService;
         this.userManagementService = userManagementService;
+        this.tenantSettingsService = tenantSettingsService;
+    }
+
+    /**
+     * Verifica automatica delle risposte SDI del tenant (migration 046): configurazione e ultima
+     * esecuzione. Solo super_admin (l'intero /api/admin/** lo è via SecurityConfig). 404 tenant.
+     */
+    @GetMapping("/{id}/sdi-risposte")
+    public ResponseEntity<?> getSdiRisposte(@PathVariable Integer id) {
+        try {
+            return ResponseEntity.ok(tenantSettingsService.getSdiRisposte(id));
+        } catch (NoSuchElementException ex) {
+            return errore(HttpStatus.NOT_FOUND, ex.getMessage());
+        }
+    }
+
+    /**
+     * Accende/spegne la verifica automatica e ne imposta l'intervallo (minimo 5 minuti).
+     * Solo super_admin. 400 intervallo non valido, 404 tenant.
+     */
+    @PutMapping("/{id}/sdi-risposte")
+    public ResponseEntity<?> updateSdiRisposte(@PathVariable Integer id, @RequestBody SdiRisposteConfigDTO dto) {
+        log.info("TenantController.updateSdiRisposte() - id={} auto={} intervallo={}", id, dto.getAuto(), dto.getIntervalloMin());
+        try {
+            return ResponseEntity.ok(tenantSettingsService.updateSdiRisposte(id, dto));
+        } catch (NoSuchElementException ex) {
+            return errore(HttpStatus.NOT_FOUND, ex.getMessage());
+        } catch (IllegalArgumentException ex) {
+            log.warn("TenantController.updateSdiRisposte() - richiesta non valida: {}", ex.getMessage());
+            return errore(HttpStatus.BAD_REQUEST, ex.getMessage());
+        }
+    }
+
+    private static ResponseEntity<?> errore(HttpStatus status, String msg) {
+        return ResponseEntity.status(status).body(Map.of(
+                "status", status.value(),
+                "error", status.getReasonPhrase(),
+                "message", msg));
     }
 
     @PostMapping

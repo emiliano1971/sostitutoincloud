@@ -430,6 +430,23 @@ La configurazione è divisa in due livelli:
     - ricevuta-owner.html
     - rendiconto-liquidazione.html
 
+- FONT DEI PDF (`util/PdfFont.java`, file in `src/main/resources/fonts/`)
+  - Liberation Sans Regular/Bold (licenza SIL Open Font License 1.1) — font principale,
+    registrato come famiglia `Arial` (metriche identiche ad Arial)
+  - DejaVu Sans Regular/Bold (licenza Bitstream Vera Fonts, con le aggiunte DejaVu di pubblico
+    dominio) — riserva per i glifi mancanti, famiglia `FallbackSans`
+  - Testi delle licenze accanto ai font: `fonts/LICENSE-LiberationSans-OFL-1.1.txt`,
+    `fonts/LICENSE-DejaVuSans-Bitstream-Vera.txt`
+  - Caricati SOLO dal classpath (`getResourceAsStream("/fonts/...")`), così funzionano anche
+    nel WAR del container; `fonts/**` è escluso dal filtering Maven (corromperebbe i TTF)
+  - I template HTML devono avere `font-family: Arial, FallbackSans, sans-serif` (la riserva
+    funziona solo se la famiglia è nominata nel CSS) e `line-height: 1.18` sul body
+  - F24 e CU (AcroForm): un campo passa a Liberation Sans solo se il suo valore ha caratteri
+    che il font del modello (Helvetica/Courier WinAnsi) non ha; sottoinsieme costruito con
+    TTFSubsetter e incorporato intero (il sottoinsieme automatico di PDFBox non funziona sui campi)
+  - Caratteri senza glifo (es. cinese) e scritture da destra a sinistra (arabo, ebraico)
+    → segnaposto □ (U+25A1), log WARN con i soli codici Unicode e il documento
+
 ## Logging
 
 ### Libreria

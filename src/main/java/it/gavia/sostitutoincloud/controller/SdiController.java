@@ -2,10 +2,9 @@ package it.gavia.sostitutoincloud.controller;
 
 import it.gavia.sostitutoincloud.dto.sdi.SdiElaborazioneResultDTO;
 import it.gavia.sostitutoincloud.dto.sdi.SdiFileDTO;
-import it.gavia.sostitutoincloud.dto.tenant.TenantDetailDTO;
-import it.gavia.sostitutoincloud.service.SdiRispostaService;
+import it.gavia.sostitutoincloud.service.SdiRisposteEsecuzioneService;
+import it.gavia.sostitutoincloud.service.SdiRisposteLock;
 import it.gavia.sostitutoincloud.service.SdiXmlService;
-import it.gavia.sostitutoincloud.service.TenantService;
 import it.gavia.sostitutoincloud.util.SecurityUtils;
 import lombok.extern.log4j.Log4j2;
 import org.springframework.http.HttpHeaders;
@@ -25,16 +24,13 @@ import java.util.NoSuchElementException;
 @Log4j2
 public class SdiController {
 
-    private final SdiRispostaService sdiRispostaService;
     private final SdiXmlService sdiXmlService;
-    private final TenantService tenantService;
+    private final SdiRisposteEsecuzioneService sdiRisposteEsecuzioneService;
 
-    public SdiController(SdiRispostaService sdiRispostaService,
-                         SdiXmlService sdiXmlService,
-                         TenantService tenantService) {
-        this.sdiRispostaService = sdiRispostaService;
+    public SdiController(SdiXmlService sdiXmlService,
+                         SdiRisposteEsecuzioneService sdiRisposteEsecuzioneService) {
         this.sdiXmlService = sdiXmlService;
-        this.tenantService = tenantService;
+        this.sdiRisposteEsecuzioneService = sdiRisposteEsecuzioneService;
     }
 
     /**
@@ -71,6 +67,12 @@ public class SdiController {
      *
      * Riservato a tenant_admin e super_admin: /api/sdi/** non è sotto /api/admin/**,
      * quindi la SecurityChain lo lascia a isAuthenticated() e il ruolo va verificato qui.
+     *
+     * <p>Non dipende da tenant_settings.sdi_abilitato (migration 046): leggere le risposte non
+     * trasmette nulla e ci sono documenti inviati fuori dall'applicazione. Stessa elaborazione
+     * del job automatico (SdiRisposteEsecuzioneService), registrata come esecuzione "manuale".
+     * 409 se il job, "Applica" o "Carica" stanno lavorando sullo stesso tenant; 422 se il tenant
+     * non ha P.IVA né codice fiscale (senza identificativo non si possono filtrare i file).
      */
     @PostMapping("/elabora-risposte")
     public ResponseEntity<?> elaboraRisposte() {
@@ -79,42 +81,20 @@ public class SdiController {
         if (!superAdmin && !SecurityUtils.hasRole("tenant_admin")) {
             return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
         }
-
-        // super_admin: nessun filtro. tenant_admin: solo le risposte del proprio tenant,
-        // riconosciute dal prefisso IT{identificativo}_ nel nome file.
-        String tenantPiva = null;
-        if (!superAdmin) {
-            Integer tenantId = SecurityUtils.getCurrentTenantId();
-            // Invio SDI disabilitato per il tenant: niente elaborazione delle risposte.
-            // Il super_admin, senza tenant, elabora quelle di tutti e non è vincolato.
-            if (!sdiXmlService.isSdiAbilitato(tenantId)) {
-                log.info("SdiController.elaboraRisposte() - SDI disabilitato per tenantId={}", tenantId);
-                return ResponseEntity.status(HttpStatus.UNPROCESSABLE_ENTITY).body(java.util.Map.of(
-                        "error", SdiXmlService.MSG_SDI_DISABILITATO,
-                        "message", SdiXmlService.MSG_SDI_DISABILITATO));
-            }
-            tenantPiva = tenantService.findById(tenantId)
-                    .map(this::identificativoFiscale)
-                    .orElse(null);
-            if (tenantPiva == null) {
-                // Senza identificativo non è possibile filtrare: elaborare tutto
-                // esporrebbe le risposte degli altri tenant.
-                log.warn("SdiController.elaboraRisposte() - tenantId={} senza P.IVA né codice fiscale", tenantId);
-                return ResponseEntity.status(HttpStatus.UNPROCESSABLE_ENTITY).body(java.util.Map.of(
-                        "error", "P.IVA o codice fiscale del tenant mancanti",
-                        "message", "Imposta P.IVA o codice fiscale del tenant per elaborare le risposte SDI"));
-            }
+        try {
+            // super_admin: risposte di tutti i tenant. tenant_admin: solo le proprie,
+            // riconosciute dal prefisso IT{identificativo}_ nel nome file.
+            SdiElaborazioneResultDTO result = superAdmin
+                    ? sdiRisposteEsecuzioneService.eseguiGlobale()
+                    : sdiRisposteEsecuzioneService.eseguiManuale(SecurityUtils.getCurrentTenantId());
+            return ResponseEntity.ok(result);
+        } catch (SdiRisposteLock.OperazioneInCorsoException e) {
+            log.info("SdiController.elaboraRisposte() - 409: {}", e.getMessage());
+            return ResponseEntity.status(HttpStatus.CONFLICT)
+                    .body(java.util.Map.of("error", e.getMessage(), "message", e.getMessage()));
+        } catch (IllegalStateException e) {
+            return ResponseEntity.status(HttpStatus.UNPROCESSABLE_ENTITY)
+                    .body(java.util.Map.of("error", e.getMessage(), "message", e.getMessage()));
         }
-
-        SdiElaborazioneResultDTO result = sdiRispostaService.elaboraRisposte(tenantPiva);
-        return ResponseEntity.ok(result);
-    }
-
-    /** Stessa regola di SdiXmlService per il nome file: P.IVA, altrimenti codice fiscale. */
-    private String identificativoFiscale(TenantDetailDTO tenant) {
-        if (tenant.getVatNumber() != null && !tenant.getVatNumber().isBlank()) {
-            return tenant.getVatNumber();
-        }
-        return tenant.getTaxCode() != null && !tenant.getTaxCode().isBlank() ? tenant.getTaxCode() : null;
     }
 }

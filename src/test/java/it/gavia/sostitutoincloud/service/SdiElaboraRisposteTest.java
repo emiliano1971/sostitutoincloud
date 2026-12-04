@@ -25,6 +25,7 @@ import java.util.Map;
 import static it.gavia.sostitutoincloud.service.SdiNotificheFixture.*;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -54,6 +55,7 @@ class SdiElaboraRisposteTest {
     private static final String P_RC = "ZTRC1", P_NS = "ZTNS1", P_MC = "ZTMC1", P_TARDIVO = "ZTOLD";
 
     @Autowired SdiRispostaService sdiRispostaService;
+    @Autowired it.gavia.sostitutoincloud.dao.FiscalDocumentDAO fiscalDocumentDAO;
     @Autowired JdbcTemplate jdbc;
 
     private Path incoming, outgoing, elaborati;
@@ -72,7 +74,7 @@ class SdiElaboraRisposteTest {
             // sdi_file_path NULL: quello reale punta all'archivio in /opt, che esiste e farebbe
             // considerare archiviata qualunque fattura (archivia() lo usa come alternativa)
             jdbc.update("UPDATE fiscal_document SET sdi_progressivo = ?, sdi_identifier = NULL, sdi_error_msg = NULL, "
-                    + "sdi_file_path = NULL, "
+                    + "sdi_file_path = NULL, sdi_esito_at = NULL, fk_sdi_esito_id = NULL, "
                     + "fk_stato_documento_id = (SELECT id FROM stato_documento WHERE codice = 'sent_sdi') WHERE id = ?",
                     d[1], d[0]);
         }
@@ -88,6 +90,16 @@ class SdiElaboraRisposteTest {
     private String stato(int id) {
         return jdbc.queryForObject("SELECT s.codice FROM fiscal_document f JOIN stato_documento s "
                 + "ON s.id = f.fk_stato_documento_id WHERE f.id = ?", String.class, id);
+    }
+
+    /** Codice sdi_esito del documento (migration 045), null se assente. */
+    private String esito(int id) {
+        return jdbc.queryForObject("SELECT e.codice FROM fiscal_document f LEFT JOIN sdi_esito e "
+                + "ON e.id = f.fk_sdi_esito_id WHERE f.id = ?", String.class, id);
+    }
+
+    private Object esitoAt(int id) {
+        return jdbc.queryForObject("SELECT sdi_esito_at FROM fiscal_document WHERE id = ?", Object.class, id);
     }
 
     private Map<String, Object> doc(int id) {
@@ -133,6 +145,8 @@ class SdiElaboraRisposteTest {
         assertEquals(1, r.getScartati(), r::toString);
         assertEquals(1, r.getMetadati(), r::toString);
         assertEquals(5, r.getErrori(), r::toString);
+        assertEquals(5, r.getNonAbbinati(), "migration 046: i non abbinati sono contati a parte");
+        assertNull(r.getErrore());
         assertTrue(r.getDettagli().stream().anyMatch(d -> d.contains("scartata: [00313] Paese non valido; [00417] Codice fiscale assente;")),
                 r.getDettagli()::toString);
         assertTrue(r.getDettagli().stream().anyMatch(d -> d.contains("esito ignorato") && d.contains("accepted")),
@@ -147,6 +161,15 @@ class SdiElaboraRisposteTest {
         assertEquals("accepted", stato(DOC_MC));
         assertEquals("accepted", stato(DOC_TARDIVO), "esito tardivo: stato invariato");
         assertNull(doc(DOC_TARDIVO).get("sdi_identifier"));
+
+        // Migration 045: codice e momento dell'esito (RC e MC si distinguono)
+        assertEquals("RC", esito(DOC_RC));
+        assertEquals("NS", esito(DOC_NS));
+        assertEquals("MC", esito(DOC_MC));
+        assertNotNull(esitoAt(DOC_RC));
+        assertNotNull(esitoAt(DOC_NS));
+        assertNotNull(esitoAt(DOC_MC));
+        assertNull(esito(DOC_TARDIVO), "esito tardivo: nessun codice registrato");
 
         // Audit
         assertEquals(1, audit("sdi.risposta.rc", DOC_RC));
@@ -171,5 +194,39 @@ class SdiElaboraRisposteTest {
             assertEquals(List.of("IT99999999999_ZTALT_RC_001.xml"),
                     s.map(p -> p.getFileName().toString()).toList(), "in incoming resta solo l'altro tenant");
         }
+
+        // Avviso dashboard: i 5 non abbinati hanno tutti il prefisso IT{piva}_ del tenant 1;
+        // un file di un altro tenant e uno senza prefisso non contano
+        scrivi(nonAbbinati, "IT99999999999_ZTALT_NS_001.xml", "<x/>");
+        scrivi(nonAbbinati, "notifica-senza-prefisso.xml", "<x/>");
+        SdiRispostaService.NonAbbinati na = sdiRispostaService.nonAbbinatiDelTenant(1);
+        assertEquals(5, na.numero());
+        assertNotNull(na.ultimo());
+    }
+
+    @Test
+    @DisplayName("Migration 045: nuovo invio azzera esito e data; errore di invio registra la data senza codice")
+    void esitoAzzeratoEErrore() throws Exception {
+        scrivi(incoming, nomeNotifica(P_NS, "NS"), ns(P_NS, "1002"));
+        sdiRispostaService.elaboraRisposte(PIVA);
+        assertEquals("NS", esito(DOC_NS));
+        assertNotNull(esitoAt(DOC_NS));
+
+        // "Riprova": nuovo progressivo, documento di nuovo in attesa
+        fiscalDocumentDAO.updateSdiInfo(DOC_NS, "ZTNS2", null);
+        assertEquals("sent_sdi", stato(DOC_NS));
+        assertNull(esito(DOC_NS));
+        assertNull(esitoAt(DOC_NS));
+
+        // Fallimento della generazione: stato error, data registrata, nessun codice esito
+        fiscalDocumentDAO.updateSdiError(DOC_NS, "Errore generazione XML SDI: prova");
+        assertEquals("error", stato(DOC_NS));
+        assertNull(esito(DOC_NS));
+        assertNotNull(esitoAt(DOC_NS));
+
+        // Invio manuale: di nuovo in attesa, data azzerata
+        fiscalDocumentDAO.updateSdiManuale(DOC_NS);
+        assertNull(esitoAt(DOC_NS));
+        assertEquals(0, sdiRispostaService.nonAbbinatiDelTenant(1).numero(), "cartella non_abbinati vuota");
     }
 }

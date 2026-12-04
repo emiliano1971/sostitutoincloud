@@ -17,6 +17,7 @@ import {
 } from '@/api/tenantApi';
 import type { UtenteListItem } from '@/api/userApi';
 import ComuneAutocomplete from '../../components/ComuneAutocomplete';
+import SdiRisposteCard from '@/components/SdiRisposteCard';
 import { useToast } from '@/hooks/use-toast';
 import { labelStatoTenant } from '@/lib/statiLabels';
 
@@ -313,6 +314,9 @@ const TenantDetail = () => {
               )}
             </CardContent>
           </Card>
+
+          {/* Verifica automatica delle risposte SDI (solo super_admin: pagina dell'area /admin) */}
+          <SdiRisposteCard tenantId={tenant.id} />
 
           {/* Utente amministratore del tenant */}
           <Card>

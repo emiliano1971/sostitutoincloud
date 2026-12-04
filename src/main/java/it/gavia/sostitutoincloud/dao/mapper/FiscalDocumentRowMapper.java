@@ -42,6 +42,7 @@ public class FiscalDocumentRowMapper implements RowMapper<FiscalDocument> {
                 .emailInviataAt(rs.getObject("email_inviata_at", LocalDateTime.class))
                 .emailInviataA(rs.getString("email_inviata_a"))
                 .sdiManualeAnnullatoAt(rs.getObject("sdi_manuale_annullato_at", LocalDateTime.class))
+                .sdiEsitoAt(rs.getObject("sdi_esito_at", LocalDateTime.class))
                 .createdAt(rs.getObject("created_at", LocalDateTime.class))
                 .updatedAt(rs.getObject("updated_at", LocalDateTime.class))
                 .build();

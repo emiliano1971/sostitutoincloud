@@ -199,6 +199,23 @@ class SdiEsitoDocumentoTest {
     }
 
     @Test
+    @DisplayName("Con SDI disabilitato Carica e Applica funzionano: sdi_abilitato governa solo gli invii")
+    void caricaEApplicaConSdiDisabilitato() throws Exception {
+        // Solo dentro la transazione del test: annullato dal rollback
+        jdbc.update("UPDATE tenant_settings SET sdi_abilitato = FALSE WHERE fk_tenant_id = ?", TENANT);
+
+        SdiNotificaDTO caricata = service.carica(TENANT, DOC, upload(nomeNotifica(ATTUALE, "RC"), rc(ATTUALE, "2009")));
+        assertTrue(caricata.isApplicabile(), String.valueOf(caricata.getMotivo()));
+        assertTrue(Files.exists(incoming.resolve(nomeNotifica(ATTUALE, "RC"))));
+
+        String msg = service.applica(TENANT, DOC, nomeNotifica(ATTUALE, "RC"));
+
+        assertTrue(msg.contains("accettato"), msg);
+        assertEquals("accepted", stato());
+        assertEquals("2009", campo("sdi_identifier"));
+    }
+
+    @Test
     @DisplayName("Applica NS da non_abbinati: rejected con gli errori, notifica archiviata")
     void applicaRejected() throws Exception {
         scrivi(nonAbbinati, nomeNotifica(ATTUALE, "NS"), ns(ATTUALE, "2002"));

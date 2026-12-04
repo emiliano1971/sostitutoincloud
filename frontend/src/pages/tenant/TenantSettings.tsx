@@ -8,6 +8,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
 import ComuneAutocomplete from '../../components/ComuneAutocomplete';
+import SdiRisposteUltima from '@/components/SdiRisposteUltima';
 import { getSettings, updateSettings, type TenantSettingsDTO } from '@/api/settingsApi';
 import { EMAIL_OGGETTO_DEFAULT } from '@/lib/emailDocumenti';
 import { useLookup } from '@/contexts/LookupContext';
@@ -381,11 +382,27 @@ const TenantSettings = () => {
                 <div>
                   <Label htmlFor="sdiAbilitato">Invio SDI abilitato</Label>
                   <p className="text-xs text-muted-foreground">
-                    Se spento l'applicazione non trasmette allo SDI (invio singolo, massivo, automatico e verifica risposte).
-                    Restano disponibili download XML/ZIP e "Inviata manualmente".
+                    Riguarda solo gli invii: se spento l'applicazione non trasmette allo SDI (invio singolo, riprova,
+                    massivo e automatico) e gli XML in uscita restano bloccati. Restano disponibili download XML/ZIP e
+                    "Inviata manualmente". La lettura delle risposte ("Verifica risposte SDI", verifica automatica,
+                    "Applica esito" e "Carica notifica" dal dettaglio documento) funziona comunque, anche per i
+                    documenti inviati fuori dall'applicazione.
                   </p>
                 </div>
                 <Switch id="sdiAbilitato" checked={sdiAbilitato} onCheckedChange={setSdiAbilitato} />
+              </div>
+              {/* Verifica automatica delle risposte SDI: sola lettura, la modifica il super_admin */}
+              <div className="space-y-1 rounded-md border bg-muted/30 p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <Label>Verifica automatica risposte SDI</Label>
+                  <span className={settings.sdiRisposteAuto ? 'text-sm font-medium text-success' : 'text-sm text-muted-foreground'}>
+                    {settings.sdiRisposteAuto ? `Attiva, ogni ${settings.sdiRisposteIntervalloMin ?? 15} min` : 'Spenta'}
+                  </span>
+                </div>
+                <SdiRisposteUltima ultima={settings.sdiRisposteUltima} />
+                <p className="text-xs text-muted-foreground/70">
+                  Attivazione e intervallo sono gestiti dall'amministratore di sistema.
+                </p>
               </div>
               <div className="flex items-center justify-between py-2">
                 <div>

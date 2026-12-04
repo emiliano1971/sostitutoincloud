@@ -31,7 +31,7 @@ public class FiscalDocumentDAO {
             "canone_locazione, fk_documento_collegato_id, " +
             "fk_stato_documento_id, sdi_identifier, " +
             "sdi_progressivo, sdi_file_path, sdi_sent_at, sdi_error_msg, " +
-            "email_inviata_at, email_inviata_a, sdi_manuale_annullato_at, " +
+            "email_inviata_at, email_inviata_a, sdi_manuale_annullato_at, sdi_esito_at, " +
             "created_at, updated_at FROM fiscal_document";
 
     private final JdbcTemplate jdbcTemplate;
@@ -274,7 +274,8 @@ public class FiscalDocumentDAO {
     public void updateSdiInfo(Integer id, String sdiProgressivo, String sdiFilePath) {
         String sql = "UPDATE fiscal_document SET sdi_progressivo = ?, sdi_file_path = ?, " +
                 "fk_stato_documento_id = (SELECT id FROM stato_documento WHERE codice = 'sent_sdi'), " +
-                "sdi_sent_at = NOW(), sdi_error_msg = NULL, updated_at = NOW() WHERE id = ?";
+                "sdi_sent_at = NOW(), sdi_error_msg = NULL, sdi_esito_at = NULL, fk_sdi_esito_id = NULL, " +
+                "updated_at = NOW() WHERE id = ?";
         jdbcTemplate.update(sql, sdiProgressivo, sdiFilePath, id);
         log.info("FiscalDocumentDAO.updateSdiInfo() - id={} prog={}", id, sdiProgressivo);
     }
@@ -286,7 +287,8 @@ public class FiscalDocumentDAO {
     public void updateSdiManuale(Integer id) {
         String sql = "UPDATE fiscal_document SET " +
                 "fk_stato_documento_id = (SELECT id FROM stato_documento WHERE codice = 'sent_sdi'), " +
-                "sdi_sent_at = NOW(), sdi_file_path = NULL, sdi_error_msg = NULL, updated_at = NOW() WHERE id = ?";
+                "sdi_sent_at = NOW(), sdi_file_path = NULL, sdi_error_msg = NULL, sdi_esito_at = NULL, " +
+                "fk_sdi_esito_id = NULL, updated_at = NOW() WHERE id = ?";
         jdbcTemplate.update(sql, id);
         log.info("FiscalDocumentDAO.updateSdiManuale() - id={}", id);
     }
@@ -357,17 +359,19 @@ public class FiscalDocumentDAO {
     }
 
     /**
-     * Esito positivo SDI (ricevuta di consegna): porta il documento in stato 'accepted'
-     * e azzera l'eventuale messaggio d'errore precedente.
+     * Esito positivo SDI: porta il documento in stato 'accepted', azzera l'eventuale messaggio
+     * d'errore precedente e registra codice (RC o MC, sdi_esito) e momento dell'esito
+     * (sdi_esito_at, migration 045).
      * NB: la data di consegna non ha una colonna dedicata su fiscal_document — viene
      * solo tracciata nel log e nell'audit.
      */
-    public void updateSdiAccepted(Integer id, String dataConsegna) {
+    public void updateSdiAccepted(Integer id, String codiceEsito, String dataConsegna) {
         String sql = "UPDATE fiscal_document SET " +
                 "fk_stato_documento_id = (SELECT id FROM stato_documento WHERE codice = 'accepted'), " +
+                "fk_sdi_esito_id = (SELECT id FROM sdi_esito WHERE codice = ?), sdi_esito_at = NOW(), " +
                 "sdi_error_msg = NULL, updated_at = NOW() WHERE id = ?";
-        jdbcTemplate.update(sql, id);
-        log.info("FiscalDocumentDAO.updateSdiAccepted() - id={} dataConsegna={}", id, dataConsegna);
+        jdbcTemplate.update(sql, codiceEsito, id);
+        log.info("FiscalDocumentDAO.updateSdiAccepted() - id={} esito={} dataConsegna={}", id, codiceEsito, dataConsegna);
     }
 
     /** IdentificativoSdI assegnato dallo SDI al file trasmesso (letto dalle ricevute di esito). */
@@ -378,11 +382,13 @@ public class FiscalDocumentDAO {
     }
 
     /**
-     * Documento scartato dallo SDI: stato 'rejected' con l'elenco degli errori restituiti.
+     * Documento scartato dallo SDI: stato 'rejected' con l'elenco degli errori restituiti,
+     * esito NS e momento dello scarto (sdi_esito_at, migration 045: da qui il termine di reinvio).
      */
     public void updateSdiRejected(Integer id, String errorMsg) {
         String sql = "UPDATE fiscal_document SET " +
                 "fk_stato_documento_id = (SELECT id FROM stato_documento WHERE codice = 'rejected'), " +
+                "fk_sdi_esito_id = (SELECT id FROM sdi_esito WHERE codice = 'NS'), sdi_esito_at = NOW(), " +
                 "sdi_error_msg = ?, updated_at = NOW() WHERE id = ?";
         jdbcTemplate.update(sql, errorMsg, id);
         log.info("FiscalDocumentDAO.updateSdiRejected() - id={} errori={}", id, errorMsg);
@@ -390,11 +396,13 @@ public class FiscalDocumentDAO {
 
     /**
      * Registra il fallimento della generazione/invio SDI portando il documento in stato 'error'.
+     * sdi_esito_at = momento del fallimento; non è un esito SDI, quindi fk_sdi_esito_id = NULL
+     * (non resta l'NS di un invio precedente).
      */
     public void updateSdiError(Integer id, String errorMsg) {
         String sql = "UPDATE fiscal_document SET " +
                 "fk_stato_documento_id = (SELECT id FROM stato_documento WHERE codice = 'error'), " +
-                "sdi_error_msg = ?, updated_at = NOW() WHERE id = ?";
+                "fk_sdi_esito_id = NULL, sdi_esito_at = NOW(), sdi_error_msg = ?, updated_at = NOW() WHERE id = ?";
         jdbcTemplate.update(sql, errorMsg, id);
         log.warn("FiscalDocumentDAO.updateSdiError() - id={} error={}", id, errorMsg);
     }

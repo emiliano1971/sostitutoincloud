@@ -22,7 +22,11 @@ public class TenantSettingsDAO {
             "sdi_auto_send, sdi_abilitato, deroga_ricevuta_enabled, numerazione_automatica, " +
             "alert_scadenze_documenti, alert_scadenze_f24, notifiche_email, " +
             "fk_canale_ota_default_id, codice_tributo_credito, page_size, email_testo_predefinito, email_oggetto_predefinito, " +
+            "sdi_risposte_auto, sdi_risposte_intervallo_min, " +
             "created_at, updated_at FROM tenant_settings";
+
+    /** Minimo di sdi_risposte_intervallo_min (CHECK della migration 046). */
+    public static final int SDI_RISPOSTE_INTERVALLO_MIN = 5;
 
     /** Default di tenant_settings.page_size (migration 028). */
     public static final int DEFAULT_PAGE_SIZE = 50;
@@ -91,6 +95,7 @@ public class TenantSettingsDAO {
             "  sdi_auto_send, sdi_abilitato, deroga_ricevuta_enabled, numerazione_automatica, " +
             "  alert_scadenze_documenti, alert_scadenze_f24, notifiche_email, " +
             "  fk_canale_ota_default_id, codice_tributo_credito, page_size, email_testo_predefinito, email_oggetto_predefinito, " +
+            "  sdi_risposte_auto, sdi_risposte_intervallo_min, " +
             "  created_at, updated_at";
 
         return jdbcTemplate.queryForObject(sql, rowMapper,
@@ -113,6 +118,22 @@ public class TenantSettingsDAO {
                 s.getPageSize() != null ? s.getPageSize() : DEFAULT_PAGE_SIZE,
                 s.getEmailTestoPredefinito(),
                 s.getEmailOggettoPredefinito());
+    }
+
+    /**
+     * Verifica automatica delle risposte SDI (migration 046), separata da {@link #save}: l'upsert
+     * delle impostazioni del tenant non elenca queste colonne e non le può toccare. Senza riga di
+     * impostazioni la crea con i default di colonna per tutto il resto.
+     */
+    public void updateSdiRisposte(Integer tenantId, boolean auto, int intervalloMin) {
+        log.debug("TenantSettingsDAO.updateSdiRisposte() - tenantId={} auto={} intervallo={}", tenantId, auto, intervalloMin);
+        jdbcTemplate.update(
+                "INSERT INTO tenant_settings (fk_tenant_id, sdi_risposte_auto, sdi_risposte_intervallo_min) VALUES (?, ?, ?)"
+                        + " ON CONFLICT (fk_tenant_id) DO UPDATE SET"
+                        + "  sdi_risposte_auto = EXCLUDED.sdi_risposte_auto,"
+                        + "  sdi_risposte_intervallo_min = EXCLUDED.sdi_risposte_intervallo_min,"
+                        + "  updated_at = NOW()",
+                tenantId, auto, intervalloMin);
     }
 
     /**

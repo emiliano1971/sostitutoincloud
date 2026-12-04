@@ -67,6 +67,11 @@ public class TenantSettings {
     // Oggetto predefinito dell'email di invio documenti (migration 036); null = default frontend
     private String emailOggettoPredefinito;
 
+    // Verifica automatica delle risposte SDI (migration 046): solo lettura qui, si scrivono
+    // con TenantSettingsDAO.updateSdiRisposte (super_admin), mai con l'upsert save()
+    private Boolean sdiRisposteAuto;
+    private Integer sdiRisposteIntervalloMin;
+
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
 }

@@ -30,6 +30,8 @@ import it.gavia.sostitutoincloud.dto.sdi.SdiEsitoDocumentoDTO;
 import it.gavia.sostitutoincloud.dto.sdi.SdiNotificaDTO;
 import it.gavia.sostitutoincloud.service.SdiManualeAnnulloService;
 import it.gavia.sostitutoincloud.service.SdiRispostaService;
+import it.gavia.sostitutoincloud.service.SdiRisposteEsecuzioneService;
+import it.gavia.sostitutoincloud.service.SdiRisposteLock;
 import it.gavia.sostitutoincloud.service.SdiXmlService;
 import it.gavia.sostitutoincloud.util.SecurityUtils;
 import lombok.extern.log4j.Log4j2;
@@ -57,6 +59,7 @@ public class DocumentController {
     private final SdiManualeAnnulloService sdiManualeAnnulloService;
     private final DocumentDataModificaService documentDataModificaService;
     private final SdiRispostaService sdiRispostaService;
+    private final SdiRisposteEsecuzioneService sdiRisposteEsecuzioneService;
 
     public DocumentController(FiscalDocumentService fiscalDocumentService,
                               DocumentGenerationService documentGenerationService,
@@ -65,9 +68,11 @@ public class DocumentController {
                               DocumentEliminazioneService documentEliminazioneService,
                               SdiManualeAnnulloService sdiManualeAnnulloService,
                               DocumentDataModificaService documentDataModificaService,
-                              SdiRispostaService sdiRispostaService) {
+                              SdiRispostaService sdiRispostaService,
+                              SdiRisposteEsecuzioneService sdiRisposteEsecuzioneService) {
         this.documentDataModificaService = documentDataModificaService;
         this.sdiRispostaService = sdiRispostaService;
+        this.sdiRisposteEsecuzioneService = sdiRisposteEsecuzioneService;
         this.documentEliminazioneService = documentEliminazioneService;
         this.sdiManualeAnnulloService = sdiManualeAnnulloService;
         this.fiscalDocumentService = fiscalDocumentService;
@@ -366,7 +371,9 @@ public class DocumentController {
     /**
      * Applica una notifica SDI al solo documento (stesso effetto dell'elaborazione globale).
      * Solo tenant_admin, come /api/sdi/elabora-risposte. 403 ruolo, 400 nome non valido,
-     * 404 documento, 422 SDI disabilitato / notifica assente o non applicabile.
+     * 404 documento, 409 verifica delle risposte in corso sul tenant (job o pulsante, stesse
+     * cartelle), 422 notifica assente o non applicabile. Funziona anche con SDI disabilitato:
+     * sdi_abilitato governa solo gli invii (migration 046).
      */
     @PostMapping("/{id}/sdi-esito/applica")
     public ResponseEntity<?> sdiEsitoApplica(@PathVariable Integer id, @RequestBody SdiApplicaRequestDTO body) {
@@ -377,8 +384,11 @@ public class DocumentController {
         String file = body != null ? body.getFile() : null;
         log.info("DocumentController.sdiEsitoApplica() - tenantId={} documentId={} file={}", tenantId, id, file);
         try {
-            String messaggio = sdiRispostaService.applica(tenantId, id, file);
+            String messaggio = sdiRisposteEsecuzioneService.conLockTenant(tenantId,
+                    () -> sdiRispostaService.applica(tenantId, id, file));
             return ResponseEntity.ok(java.util.Map.of("message", messaggio));
+        } catch (SdiRisposteLock.OperazioneInCorsoException e) {
+            return errore(HttpStatus.CONFLICT, e.getMessage());
         } catch (NoSuchElementException e) {
             return errore(HttpStatus.NOT_FOUND, e.getMessage());
         } catch (IllegalArgumentException e) {
@@ -391,8 +401,9 @@ public class DocumentController {
 
     /**
      * Carica a mano una notifica SDI del documento in incoming/ (poi si applica con /applica).
-     * Solo tenant_admin. 400 file non valido, 404 documento, 409 già presente, 422 SDI
-     * disabilitato o documento senza progressivo.
+     * Solo tenant_admin. 400 file non valido, 404 documento, 409 già presente o verifica delle
+     * risposte in corso sul tenant (stesse cartelle), 422 documento senza progressivo. Funziona
+     * anche con SDI disabilitato: sdi_abilitato governa solo gli invii (migration 046).
      */
     @PostMapping(value = "/{id}/sdi-esito/carica", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public ResponseEntity<?> sdiEsitoCarica(@PathVariable Integer id,
@@ -404,8 +415,11 @@ public class DocumentController {
         log.info("DocumentController.sdiEsitoCarica() - tenantId={} documentId={} file={}",
                 tenantId, id, file != null ? file.getOriginalFilename() : null);
         try {
-            SdiNotificaDTO notifica = sdiRispostaService.carica(tenantId, id, file);
+            SdiNotificaDTO notifica = sdiRisposteEsecuzioneService.conLockTenant(tenantId,
+                    () -> sdiRispostaService.carica(tenantId, id, file));
             return ResponseEntity.ok(notifica);
+        } catch (SdiRisposteLock.OperazioneInCorsoException e) {
+            return errore(HttpStatus.CONFLICT, e.getMessage());
         } catch (NoSuchElementException e) {
             return errore(HttpStatus.NOT_FOUND, e.getMessage());
         } catch (IllegalArgumentException e) {

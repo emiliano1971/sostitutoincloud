@@ -39,6 +39,8 @@ public class TenantSettingsRowMapper implements RowMapper<TenantSettings> {
                 .pageSize(rs.getInt("page_size"))
                 .emailTestoPredefinito(rs.getString("email_testo_predefinito"))
                 .emailOggettoPredefinito(rs.getString("email_oggetto_predefinito"))
+                .sdiRisposteAuto(rs.getBoolean("sdi_risposte_auto"))
+                .sdiRisposteIntervalloMin(rs.getInt("sdi_risposte_intervallo_min"))
                 .createdAt(rs.getTimestamp("created_at") != null
                         ? rs.getTimestamp("created_at").toLocalDateTime() : null)
                 .updatedAt(rs.getTimestamp("updated_at") != null

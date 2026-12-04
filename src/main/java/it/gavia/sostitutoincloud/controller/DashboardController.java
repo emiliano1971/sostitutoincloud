@@ -24,7 +24,9 @@ public class DashboardController {
     public ResponseEntity<DashboardDTO> getDashboard() {
         Integer tenantId = SecurityUtils.getCurrentTenantId();
         log.debug("DashboardController.getDashboard() - tenantId={}", tenantId);
-        DashboardDTO dto = dashboardService.getDashboard(tenantId);
+        // Card di fatturazione elettronica solo per il tenant_admin: per PM_USER e SUPER_ADMIN
+        // il blocco "sdi" resta null e non compare nel JSON
+        DashboardDTO dto = dashboardService.getDashboard(tenantId, SecurityUtils.hasRole("TENANT_ADMIN"));
         return ResponseEntity.ok(dto);
     }
 }

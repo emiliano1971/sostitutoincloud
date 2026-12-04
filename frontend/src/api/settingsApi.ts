@@ -1,5 +1,28 @@
 import { get, put } from '@/lib/apiClient';
 
+/** Ultima verifica delle risposte SDI di un tenant (job automatico o pulsante). */
+export interface SdiRisposteEsecuzione {
+  origine: 'job' | 'manuale';
+  avviataAt: string;
+  durataMs: number;
+  elaborati: number;
+  accettati: number;
+  scartati: number;
+  nonAbbinati: number;
+  errori: number;
+  /** Errore che ha impedito l'esecuzione; assente se eseguita. */
+  errore?: string;
+  ultimaOkAt?: string;
+}
+
+/** Verifica automatica delle risposte SDI (GET/PUT /admin/tenants/{id}/sdi-risposte, solo super_admin). */
+export interface SdiRisposteConfig {
+  auto: boolean;
+  /** Minuti tra due verifiche, minimo 5. */
+  intervalloMin: number;
+  ultima?: SdiRisposteEsecuzione;
+}
+
 export interface TenantSettingsDTO {
   // dati aziendali
   legalName: string;
@@ -32,8 +55,13 @@ export interface TenantSettingsDTO {
   provinciaNascita?: string;
   // policy documentali
   sdiAutoSend: boolean;
-  /** false = trasmissione SDI disabilitata (sdiAutoSend ignorato). Default false. */
+  /** false = invii SDI disabilitati (sdiAutoSend ignorato). Non blocca la lettura delle risposte. Default false. */
   sdiAbilitato: boolean;
+  /** Verifica automatica delle risposte SDI: sola lettura, la modifica il super_admin. */
+  sdiRisposteAuto?: boolean;
+  sdiRisposteIntervalloMin?: number;
+  /** Ultima verifica delle risposte (job o pulsante); assente se mai eseguita. */
+  sdiRisposteUltima?: SdiRisposteEsecuzione;
   derogaRicevutaEnabled: boolean;
   numerazioneAutomatica: boolean;
   // notifiche

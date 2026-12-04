@@ -25,7 +25,8 @@
     margin: 15mm;
   }
   body {
-    font-family: Arial, sans-serif;
+    font-family: Arial, FallbackSans, sans-serif;
+    line-height: 1.18;
     font-size: 11px;
     margin: 20px;
     color: #333;
@@ -157,7 +158,8 @@
   <div class="col">
     <div class="section-title">Destinatario</div>
     <div><strong>{RECIPIENT_NAME}</strong></div>
-    <div>C.F.: {RECIPIENT_TAX_CODE}</div>
+    <!-- Riga C.F. assente con il CF fittizio EST… degli stranieri -->
+    {RIGA_CF_DESTINATARIO}
   </div>
   <div class="col">
     <div class="section-title">Immobile</div>

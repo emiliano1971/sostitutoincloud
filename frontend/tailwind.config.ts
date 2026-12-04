@@ -84,10 +84,23 @@ export default {
           from: { height: "var(--radix-accordion-content-height)" },
           to: { height: "0" },
         },
+        // Card "Esito KO": alone del bordo che cresce e cala, senza lampeggio on/off.
+        // Lieve: almeno uno scarto. Marcato: termine di reinvio vicino o superato.
+        // Massimo dell'alone a metà ciclo.
+        "pulse-lieve": {
+          "0%, 100%": { boxShadow: "0 0 0 0 hsl(var(--destructive) / 0)" },
+          "50%": { boxShadow: "0 0 0 4px hsl(var(--destructive) / 0.3)" },
+        },
+        "pulse-marcato": {
+          "0%, 100%": { boxShadow: "0 0 0 0 hsl(var(--destructive) / 0.15)" },
+          "50%": { boxShadow: "0 0 0 8px hsl(var(--destructive) / 0.55)" },
+        },
       },
       animation: {
         "accordion-down": "accordion-down 0.2s ease-out",
         "accordion-up": "accordion-up 0.2s ease-out",
+        "pulse-lieve": "pulse-lieve 2.5s ease-in-out infinite",
+        "pulse-marcato": "pulse-marcato 1.6s ease-in-out infinite",
       },
     },
   },

@@ -47,6 +47,11 @@ public class DocumentDetailDTO {
      * lo SDI scarterebbe, es. paese mancante), null se inviabile. Mostrato nella card SDI.
      */
     private String sdiBloccoMotivo;
+    /**
+     * Fattura/NDC non ancora trasmessa: testi dell'XML adattati ai caratteri ammessi dallo SDI
+     * (traslitterazioni, alfabeti non latini, tagli). Solo avviso, l'invio resta possibile; null se nulla.
+     */
+    private String sdiAvvisoTesto;
     // Ultimo invio email (migration 037)
     private LocalDateTime emailInviataAt;
     private String emailInviataA;

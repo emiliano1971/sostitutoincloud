@@ -7,6 +7,7 @@ import it.gavia.sostitutoincloud.dao.FiscalDocumentRigaNdcDAO;
 import it.gavia.sostitutoincloud.dao.OwnerProfileDAO;
 import it.gavia.sostitutoincloud.dao.PropertyDAO;
 import it.gavia.sostitutoincloud.dao.TenantDAO;
+import it.gavia.sostitutoincloud.dao.TenantSettingsDAO;
 import it.gavia.sostitutoincloud.dao.StatoDocumentoDAO;
 import it.gavia.sostitutoincloud.dao.TipoDocumentoDAO;
 import it.gavia.sostitutoincloud.model.Booking;
@@ -16,7 +17,10 @@ import it.gavia.sostitutoincloud.model.OwnerProfile;
 import it.gavia.sostitutoincloud.model.Property;
 import it.gavia.sostitutoincloud.model.Tenant;
 import it.gavia.sostitutoincloud.model.StatoDocumento;
+import it.gavia.sostitutoincloud.model.TenantSettings;
 import it.gavia.sostitutoincloud.model.TipoDocumento;
+import it.gavia.sostitutoincloud.util.DocumentoFiscaleUtils;
+import it.gavia.sostitutoincloud.util.PdfFont;
 import it.gavia.sostitutoincloud.util.TenantAddressUtils;
 import lombok.extern.log4j.Log4j2;
 import org.springframework.beans.factory.annotation.Value;
@@ -84,6 +88,8 @@ public class DocumentPdfService {
     private final FiscalDocumentRigaNdcDAO rigaNdcDAO;
     // Nota bollo della ricevuta: serve sapere se la fattura della prenotazione è attiva (non annullata)
     private final StatoDocumentoDAO statoDocumentoDAO;
+    // Regime PM (tenant_settings.regime_fiscale_pm): etichetta IVA e dicitura del forfettario
+    private final TenantSettingsDAO tenantSettingsDAO;
 
     public DocumentPdfService(FiscalDocumentDAO fiscalDocumentDAO,
                               BookingDAO bookingDAO,
@@ -93,8 +99,10 @@ public class DocumentPdfService {
                               TipoDocumentoDAO tipoDocumentoDAO,
                               VociFatturaPmService vociFatturaPmService,
                               FiscalDocumentRigaNdcDAO rigaNdcDAO,
-                              StatoDocumentoDAO statoDocumentoDAO) {
+                              StatoDocumentoDAO statoDocumentoDAO,
+                              TenantSettingsDAO tenantSettingsDAO) {
         this.statoDocumentoDAO = statoDocumentoDAO;
+        this.tenantSettingsDAO = tenantSettingsDAO;
         this.vociFatturaPmService = vociFatturaPmService;
         this.rigaNdcDAO = rigaNdcDAO;
         this.fiscalDocumentDAO = fiscalDocumentDAO;
@@ -162,7 +170,8 @@ public class DocumentPdfService {
             html = html.replace("{" + e.getKey() + "}", e.getValue());
         }
 
-        // 5. Render PDF
+        // 5. Render PDF: caratteri senza glifo nei font incorporati (es. cinese) → □
+        html = PdfFont.perHtml(html, tipo + " id=" + fiscalDocumentId);
         byte[] pdf = renderPdf(html);
 
         log.info("DocumentPdfService.generaPdf() - docId={} tipo={} bytes={}",
@@ -201,7 +210,7 @@ public class DocumentPdfService {
         c.put("DOCUMENT_NUMBER", esc(doc.getDocumentNumber()));
         c.put("ISSUE_DATE", data(doc.getIssueDate()));
         c.put("RECIPIENT_NAME", esc(doc.getRecipientName()));
-        c.put("RECIPIENT_TAX_CODE", esc(doc.getRecipientTaxCode()));
+        c.put("RIGA_CF_DESTINATARIO", rigaCfDestinatario(doc.getRecipientTaxCode()));
         c.put("EXTERNAL_BOOKING_ID", esc(booking.getExternalBookingId()));
         c.put("PROPERTY_NAME", esc(property != null ? property.getDisplayName() : null));
         c.put("PROPERTY_ADDRESS", esc(property != null ? property.getAddress() : null));
@@ -210,7 +219,13 @@ public class DocumentPdfService {
         c.put("CHECKOUT_DATE", data(booking.getCheckoutDate()));
         c.put("NIGHTS", booking.getNights() != null ? String.valueOf(booking.getNights()) : "—");
         c.put("GUESTS", booking.getGuests() != null ? String.valueOf(booking.getGuests()) : "—");
-        c.put("ALIQUOTA_IVA", perc(aliquotaIva));
+        // Regime forfettario RF19: "Non soggetta IVA" al posto di "IVA 0%" e dicitura sotto i totali
+        boolean forfettario = DocumentoFiscaleUtils.isForfettario(tenantSettingsDAO.findByTenantId(tenant.getId())
+                .map(TenantSettings::getRegimeFiscalePm).orElse(null));
+        c.put("ETICHETTA_IVA", forfettario ? "Non soggetta IVA" : "IVA " + perc(aliquotaIva) + "%");
+        c.put("NOTA_REGIME", forfettario
+                ? "<div class=\"nota-regime\">" + esc(DocumentoFiscaleUtils.DICITURA_FORFETTARIO) + "</div>"
+                : "");
         c.put("RIGHE_FATTURA", righe.toString());
         c.put("TOTAL_IMPONIBILE", importo(doc.getImponibile()));
         c.put("TOTAL_IVA", importo(doc.getVatAmount()));
@@ -295,7 +310,7 @@ public class DocumentPdfService {
         c.put("OWNER_COD_FISC", esc(owner != null ? owner.getTaxCode() : null));
         // Destinatario = ospite
         c.put("RECIPIENT_NAME", esc(recipientName));
-        c.put("RECIPIENT_TAX_CODE", esc(recipientTaxCode));
+        c.put("RIGA_CF_DESTINATARIO", rigaCfDestinatario(recipientTaxCode));
         // Sostituto d'imposta = tenant (PM)
         c.put("TENANT_NAME", esc(tenant.getLegalName()));
         c.put("TENANT_PIVA", esc(tenant.getVatNumber()));
@@ -318,6 +333,17 @@ public class DocumentPdfService {
         }
         c.put("NOTA_BOLLO", notaBollo);
         return c;
+    }
+
+    /**
+     * Riga "C.F." del destinatario. Il CF fittizio EST… degli stranieri è un codice interno e non
+     * compare su nessun documento: in quel caso la riga è omessa. CF assente → "C.F.: —" (invariato).
+     */
+    private String rigaCfDestinatario(String cf) {
+        if (DocumentoFiscaleUtils.isCfFittizioEstero(cf)) {
+            return "";
+        }
+        return "<div>C.F.: " + esc(cf) + "</div>";
     }
 
     /** Riga fattura: il valore passato è LORDO, l'IVA viene scorporata. */
@@ -392,6 +418,7 @@ public class DocumentPdfService {
         try {
             ByteArrayOutputStream baos = new ByteArrayOutputStream();
             PdfRendererBuilder builder = new PdfRendererBuilder();
+            PdfFont.registra(builder);
             builder.withHtmlContent(html, null);
             builder.toStream(baos);
             builder.run();

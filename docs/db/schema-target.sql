@@ -372,6 +372,8 @@ CREATE TABLE tenant (
     comune                  VARCHAR(100),                       -- comune sede legale (XML SDI: Sede/Comune)
     provincia               CHAR(2),                            -- sigla provincia sede legale (XML SDI: Sede/Provincia)
     activated_at            DATE,
+    -- migration 043: archiviazione dei file originali dell'import; solo da DB, nessun DTO
+    import_archivio_abilitato BOOLEAN       NOT NULL DEFAULT FALSE,
     created_at              TIMESTAMP       NOT NULL DEFAULT NOW(),
     updated_at              TIMESTAMP       NOT NULL DEFAULT NOW()
 );
@@ -714,6 +716,8 @@ CREATE TABLE fiscal_document (
     email_inviata_a         VARCHAR(500),                       -- destinatari separati da ;
     -- migration 038: ultimo annullo di un invio manuale allo SDI (resta dopo un nuovo invio)
     sdi_manuale_annullato_at TIMESTAMP,
+    -- migration 045: ultimo esito SDI (RC/MC/NS) o errore di invio; NULL in attesa
+    sdi_esito_at            TIMESTAMP,
     created_at              TIMESTAMP       NOT NULL DEFAULT NOW(),
     updated_at              TIMESTAMP       NOT NULL DEFAULT NOW(),
     CONSTRAINT uq_document_number_per_tenant UNIQUE (fk_tenant_id, document_number)
@@ -731,6 +735,9 @@ COMMENT ON COLUMN fiscal_document.email_inviata_a IS
 COMMENT ON COLUMN fiscal_document.sdi_manuale_annullato_at IS
     'Data dell ultimo annullo di un invio manuale allo SDI; resta anche dopo un nuovo invio. '
     'NULL se mai annullato.';
+COMMENT ON COLUMN fiscal_document.sdi_esito_at IS
+    'Migration 045: ultimo esito SDI registrato (RC/MC/NS) o errore di invio (stato error). '
+    'NULL finché il documento è in attesa. Storico: da audit_log; per error approssimato con updated_at.';
 
 CREATE TRIGGER trg_fiscal_document_updated_at
     BEFORE UPDATE ON fiscal_document
@@ -962,6 +969,30 @@ COMMENT ON TABLE audit_log IS
     'Immutabile come settlement_booking: niente updated_at, niente trigger.';
 
 
+-- File originali dell'import prenotazioni/ospiti (migration 043)
+-- Salvati alla conferma solo se tenant.import_archivio_abilitato. File su disco in
+-- {app.storage.import-path}/{path_relativo}; il nome originale resta solo qui.
+-- Retention: un job giornaliero cancella file e riga quando delete_after è passato.
+CREATE TABLE import_file (
+    id                  SERIAL          PRIMARY KEY,
+    fk_tenant_id        INTEGER         NOT NULL REFERENCES tenant(id) ON DELETE CASCADE,
+    fk_utente_id        INTEGER         REFERENCES utente(id) ON DELETE SET NULL,
+    import_id           UUID            NOT NULL,   -- importSessionId, comune ai due file
+    tipo                VARCHAR(12)     NOT NULL CHECK (tipo IN ('prenotazioni', 'ospiti')),
+    nome_originale      VARCHAR(255),
+    path_relativo       VARCHAR(300)    NOT NULL UNIQUE,   -- {tenantId}/{anno}/{file}
+    dimensione_bytes    BIGINT          NOT NULL,
+    sha256              CHAR(64)        NOT NULL,
+    created_at          TIMESTAMP       NOT NULL DEFAULT NOW(),
+    delete_after        TIMESTAMP       NOT NULL    -- created_at + N mesi, calcolato all'inserimento
+);
+CREATE INDEX idx_import_file_delete_after ON import_file (delete_after);
+CREATE INDEX idx_import_file_tenant ON import_file (fk_tenant_id, created_at);
+COMMENT ON TABLE import_file IS
+    'File originali dell''import prenotazioni/ospiti salvati alla conferma (solo tenant con '
+    'import_archivio_abilitato). Nessun endpoint di download. Immutabile: niente updated_at.';
+
+
 -- ============================================================
 -- DATI INIZIALI — TABELLE LOOKUP
 -- ============================================================
@@ -991,7 +1022,7 @@ INSERT INTO regime_fiscale (codice, descrizione, metadata) VALUES
 
 -- Codici NATURA_IVA (codici natura SDI per documenti senza IVA)
 INSERT INTO regime_fiscale (codice, descrizione, attivo, metadata) VALUES
-    ('N1',   'Escluse art.13 (forfettario)',       TRUE, 'NATURA_IVA'),
+    ('N1',   'Escluse ex art. 15',                 TRUE, 'NATURA_IVA'),  -- migration 044 (era 'Escluse art.13 (forfettario)')
     ('N2.1', 'Fuori campo IVA art.4 D.L.50/2017',  TRUE, 'NATURA_IVA'),
     ('N2.2', 'Fuori campo IVA altri casi',         TRUE, 'NATURA_IVA'),
     ('N3.5', 'Non imponibili regime margine',      TRUE, 'NATURA_IVA'),
@@ -1295,8 +1326,12 @@ CREATE TABLE tenant_settings (
     email_testo_predefinito     TEXT,
     -- migration 036: oggetto predefinito dell'email di invio documenti
     email_oggetto_predefinito   VARCHAR(200),
+    -- migration 046: verifica automatica delle risposte SDI (solo super_admin)
+    sdi_risposte_auto           BOOLEAN         NOT NULL DEFAULT FALSE,
+    sdi_risposte_intervallo_min INTEGER         NOT NULL DEFAULT 15,
     created_at                  TIMESTAMP       NOT NULL DEFAULT NOW(),
-    updated_at                  TIMESTAMP       NOT NULL DEFAULT NOW()
+    updated_at                  TIMESTAMP       NOT NULL DEFAULT NOW(),
+    CONSTRAINT chk_tenant_settings_sdi_risposte_intervallo CHECK (sdi_risposte_intervallo_min >= 5)
 );
 
 COMMENT ON TABLE tenant_settings IS
@@ -1315,11 +1350,49 @@ COMMENT ON COLUMN tenant_settings.email_oggetto_predefinito IS
     'Se NULL o vuoto il frontend usa "Documenti fiscali soggiorno". '
     'Editabile prima di ogni invio.';
 COMMENT ON COLUMN tenant_settings.sdi_abilitato IS
-    'Se false la trasmissione allo SDI dall applicazione e disabilitata '
-    '(invio singolo, riprova, massivo, auto-invio, elabora risposte); sdi_auto_send viene ignorato.';
+    'Governa solo gli invii allo SDI: se false l applicazione non trasmette (invio singolo, riprova, '
+    'massivo, auto-invio; sdi_auto_send viene ignorato) e gli XML in uscita restano bloccati. '
+    'La lettura delle risposte (Verifica risposte SDI, job automatico, Applica e Carica notifica; '
+    'migration 046) non dipende da questo flag: ci sono documenti inviati fuori dall applicazione.';
+COMMENT ON COLUMN tenant_settings.sdi_risposte_auto IS
+    'Verifica automatica delle risposte SDI (job schedulato). Indipendente da sdi_abilitato: '
+    'leggere le risposte non trasmette nulla. Modificabile solo dal super_admin.';
+COMMENT ON COLUMN tenant_settings.sdi_risposte_intervallo_min IS
+    'Minuti tra due verifiche automatiche delle risposte SDI (minimo 5). Conta anche '
+    'l esecuzione manuale del pulsante "Verifica risposte SDI".';
 
 CREATE TRIGGER trg_tenant_settings_updated_at
     BEFORE UPDATE ON tenant_settings
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+-- Ultima verifica delle risposte SDI per tenant (migration 046)
+CREATE TABLE sdi_risposte_esecuzione (
+    id              SERIAL          PRIMARY KEY,
+    fk_tenant_id    INTEGER         NOT NULL UNIQUE REFERENCES tenant(id) ON DELETE CASCADE,
+    origine         VARCHAR(10)     NOT NULL CHECK (origine IN ('job', 'manuale')),
+    avviata_at      TIMESTAMP       NOT NULL,
+    durata_ms       INTEGER         NOT NULL DEFAULT 0,
+    elaborati       INTEGER         NOT NULL DEFAULT 0,
+    accettati       INTEGER         NOT NULL DEFAULT 0,
+    scartati        INTEGER         NOT NULL DEFAULT 0,
+    non_abbinati    INTEGER         NOT NULL DEFAULT 0,
+    errori          INTEGER         NOT NULL DEFAULT 0,
+    errore          TEXT,
+    ultima_ok_at    TIMESTAMP,
+    created_at      TIMESTAMP       NOT NULL DEFAULT NOW(),
+    updated_at      TIMESTAMP       NOT NULL DEFAULT NOW()
+);
+
+COMMENT ON TABLE sdi_risposte_esecuzione IS
+    'Ultima verifica delle risposte SDI per tenant (job o pulsante), una riga per tenant (migration 046).';
+COMMENT ON COLUMN sdi_risposte_esecuzione.origine IS 'job = verifica automatica; manuale = pulsante del tenant_admin.';
+COMMENT ON COLUMN sdi_risposte_esecuzione.avviata_at IS 'Inizio dell ultima esecuzione: base dell intervallo del job.';
+COMMENT ON COLUMN sdi_risposte_esecuzione.errori IS 'File non elaborati (non abbinati compresi) o con errore.';
+COMMENT ON COLUMN sdi_risposte_esecuzione.errore IS 'Errore che ha impedito l esecuzione (null = eseguita).';
+COMMENT ON COLUMN sdi_risposte_esecuzione.ultima_ok_at IS 'Inizio dell ultima esecuzione senza errore bloccante.';
+
+CREATE TRIGGER trg_sdi_risposte_esecuzione_updated_at
+    BEFORE UPDATE ON sdi_risposte_esecuzione
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 -- ============================================================

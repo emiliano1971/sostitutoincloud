@@ -194,13 +194,14 @@
     <build>
 
         <!-- Filtering abilitato su src/main/resources: sostituisce @property@ al momento della build.
-             I template binari (PDF) sono esclusi dal filtering per non corromperli. -->
+             I template binari (PDF) e i font (TTF dei PDF) sono esclusi dal filtering per non corromperli. -->
         <resources>
             <resource>
                 <directory>src/main/resources</directory>
                 <filtering>true</filtering>
                 <excludes>
                     <exclude>templates/**</exclude>
+                    <exclude>fonts/**</exclude>
                 </excludes>
             </resource>
             <resource>
@@ -208,6 +209,7 @@
                 <filtering>false</filtering>
                 <includes>
                     <include>templates/**</include>
+                    <include>fonts/**</include>
                 </includes>
             </resource>
         </resources>

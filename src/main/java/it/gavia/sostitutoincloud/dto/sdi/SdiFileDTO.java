@@ -14,6 +14,11 @@ public class SdiFileDTO {
 
     private String nomeFile;
     private byte[] contenuto;
-    /** Motivo per cui lo SDI scarterebbe il file (dati ospite): solo avviso, il file è generato. */
+    /**
+     * Avvisi per il download (header X-Sdi-Avviso): motivo per cui lo SDI scarterebbe il file
+     * (dati ospite) e testi adattati al tracciato. Solo avviso, il file è generato.
+     */
     private String avviso;
+    /** Solo la parte sui testi adattati / caratteri non ammessi (compresa in avviso), per lo ZIP. */
+    private String avvisoTesto;
 }

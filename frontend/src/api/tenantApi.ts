@@ -1,5 +1,6 @@
 import { get, post, put, patch } from '@/lib/apiClient';
 import type { UtenteListItem } from '@/api/userApi';
+import type { SdiRisposteConfig } from '@/api/settingsApi';
 
 export interface TenantListItem {
   id: number;
@@ -92,6 +93,19 @@ export async function createTenantAdmin(
 
 export async function getTenantUsers(tenantId: number): Promise<UtenteListItem[]> {
   return get<UtenteListItem[]>(`/admin/tenants/${tenantId}/users`);
+}
+
+/** Verifica automatica delle risposte SDI del tenant — solo super_admin. */
+export async function getSdiRisposte(tenantId: number): Promise<SdiRisposteConfig> {
+  return get<SdiRisposteConfig>(`/admin/tenants/${tenantId}/sdi-risposte`);
+}
+
+/** Accende/spegne la verifica automatica e ne imposta l'intervallo (minimo 5 minuti). */
+export async function updateSdiRisposte(
+  tenantId: number,
+  data: Pick<SdiRisposteConfig, 'auto' | 'intervalloMin'>,
+): Promise<SdiRisposteConfig> {
+  return put<SdiRisposteConfig>(`/admin/tenants/${tenantId}/sdi-risposte`, data);
 }
 
 export interface TenantSummary {

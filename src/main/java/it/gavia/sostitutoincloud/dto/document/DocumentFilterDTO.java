@@ -14,8 +14,8 @@ import java.time.LocalDate;
 @AllArgsConstructor
 public class DocumentFilterDTO {
 
-    private String stato;           // codice stato_documento
-    private String tipo;            // codice tipo_documento: fattura | ricevuta | nota_credito
+    private String stato;           // codice stato_documento; più codici separati da virgola (es. rejected,error)
+    private String tipo;            // codice tipo_documento: fattura | ricevuta | nota_credito; più codici separati da virgola
     private String search;          // numero, destinatario, proprietario, prenotazione, NDC/fattura collegata
     private String filtroFiscale;   // da_liquidare | f24_non_pagato | senza_cu (solo ricevute attive)
     private LocalDate dataFrom;     // data emissione, estremi inclusi

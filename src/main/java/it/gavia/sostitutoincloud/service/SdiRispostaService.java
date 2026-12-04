@@ -9,6 +9,7 @@ import it.gavia.sostitutoincloud.dto.sdi.SdiNotificaDTO;
 import it.gavia.sostitutoincloud.model.AuditLog;
 import it.gavia.sostitutoincloud.model.FiscalDocument;
 import it.gavia.sostitutoincloud.model.StatoDocumento;
+import it.gavia.sostitutoincloud.util.SecurityUtils;
 import lombok.extern.log4j.Log4j2;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -143,6 +144,34 @@ public class SdiRispostaService {
      *                   quelle degli altri tenant. Con null elabora tutto (super_admin).
      */
     public SdiElaborazioneResultDTO elaboraRisposte(String tenantPiva) {
+        return elaboraRisposte(tenantPiva, Esecutore.daContesto());
+    }
+
+    /**
+     * Chi esegue un'elaborazione, per l'audit: il pulsante prende utente ed email dal
+     * SecurityContext, il job firma come "system" senza utente (come la retention dell'import).
+     * Il tenant dell'audit è sempre quello del documento.
+     */
+    public record Esecutore(Integer utenteId, String email) {
+        public static final Esecutore SYSTEM = new Esecutore(null, "system");
+
+        /** Utente corrente; senza contesto di sicurezza vale SYSTEM. */
+        public static Esecutore daContesto() {
+            try {
+                return new Esecutore(SecurityUtils.getCurrentUtenteId(), SecurityUtils.getCurrentUserEmail());
+            } catch (RuntimeException e) {
+                return SYSTEM;
+            }
+        }
+    }
+
+    /**
+     * Elaborazione delle risposte in incoming/ con il tenant esplicito (P.IVA o CF del nome
+     * file) e l'esecutore esplicito: non legge il SecurityContext, quindi la usa anche il job.
+     * Le cartelle mancanti o illeggibili non lanciano eccezioni: tornano con {@code errore} e il
+     * log lo scrive il chiamante (il job lo scrive solo quando cambia).
+     */
+    public SdiElaborazioneResultDTO elaboraRisposte(String tenantPiva, Esecutore esecutore) {
         // Stessa normalizzazione applicata da SdiXmlService al nome file.
         String prefisso = tenantPiva != null && !tenantPiva.isBlank()
                 ? "IT" + tenantPiva.replaceAll("[^A-Za-z0-9]", "").toUpperCase(Locale.ITALY) + "_"
@@ -152,12 +181,14 @@ public class SdiRispostaService {
         int scartati = 0;
         int metadati = 0;
         int errori = 0;
+        int nonAbbinati = 0;
+        int delTenant = 0;
         List<String> dettagli = new ArrayList<>();
 
         Path incoming = Path.of(sdiIncomingPath);
         if (!Files.isDirectory(incoming)) {
-            log.warn("SdiRispostaService.elaboraRisposte() - cartella incoming inesistente: {}", incoming);
-            return build(0, 0, 0, 0, 0, List.of("Cartella incoming non trovata: " + incoming));
+            log.debug("SdiRispostaService.elaboraRisposte() - cartella incoming inesistente: {}", incoming);
+            return bloccata("Cartella incoming non trovata: " + incoming, 0);
         }
 
         List<Path> files;
@@ -167,8 +198,8 @@ public class SdiRispostaService {
                     .sorted(Comparator.comparing(p -> p.getFileName().toString()))
                     .toList();
         } catch (Exception e) {
-            log.error("SdiRispostaService.elaboraRisposte() - errore lettura incoming", e);
-            return build(0, 0, 0, 0, 1, List.of("Errore lettura cartella incoming: " + e.getMessage()));
+            log.debug("SdiRispostaService.elaboraRisposte() - errore lettura incoming", e);
+            return bloccata("Errore lettura cartella incoming: " + e.getMessage(), 1);
         }
 
         for (Path file : files) {
@@ -179,6 +210,7 @@ public class SdiRispostaService {
                 log.debug("SdiRispostaService - risposta di altro tenant, ignorata: {}", nomeRisposta);
                 continue;
             }
+            delTenant++;
 
             NotificaSdi n = leggiNotifica(file);
             if (!n.leggibile()) {
@@ -186,6 +218,7 @@ public class SdiRispostaService {
                         + (MOTIVO_NOME_NON_CONFORME.equals(n.motivoScarto()) ? ", spostato in " + CARTELLA_NON_ABBINATI : ""));
                 spostaInNonAbbinati(file, n.motivoScarto());
                 errori++;
+                nonAbbinati++;
                 continue;
             }
 
@@ -198,6 +231,7 @@ public class SdiRispostaService {
                     dettagli.add(nomeRisposta + ": " + motivo);
                     spostaInNonAbbinati(file, motivo);
                     errori++;
+                    nonAbbinati++;
                     continue;
                 }
                 FiscalDocument fd = opt.get();
@@ -212,10 +246,11 @@ public class SdiRispostaService {
                             + " in stato " + statoAttuale);
                     spostaInNonAbbinati(file, "documento " + fd.getDocumentNumber() + " in stato " + statoAttuale);
                     errori++;
+                    nonAbbinati++;
                     continue;
                 }
 
-                String msgScarto = applicaNotifica(n, fd);
+                String msgScarto = applicaNotifica(n, fd, esecutore);
                 switch (n.esito()) {
                     case ESITO_CONSEGNA, ESITO_MANCATA_CONSEGNA -> accettati++;
                     case ESITO_SCARTO -> {
@@ -233,9 +268,15 @@ public class SdiRispostaService {
             }
         }
 
-        log.info("SdiRispostaService.elaboraRisposte() - elaborati={} accettati={} scartati={} errori={}",
-                elaborati, accettati, scartati, errori);
-        return build(elaborati, accettati, scartati, metadati, errori, dettagli);
+        // INFO solo se c'era qualcosa del tenant: il job chiama ogni pochi minuti, spesso a vuoto
+        if (delTenant > 0) {
+            log.info("SdiRispostaService.elaboraRisposte() - prefisso={} elaborati={} accettati={} scartati={} "
+                    + "nonAbbinati={} errori={} esecutore={}", prefisso, elaborati, accettati, scartati, nonAbbinati,
+                    errori, esecutore.email());
+        } else {
+            log.debug("SdiRispostaService.elaboraRisposte() - prefisso={} nessuna risposta", prefisso);
+        }
+        return build(elaborati, accettati, scartati, metadati, errori, nonAbbinati, dettagli);
     }
 
     // ────────────────────────────── pezzi comuni ──────────────────────────────
@@ -286,11 +327,11 @@ public class SdiRispostaService {
      *
      * @return per NS il testo degli errori salvato su sdi_error_msg, altrimenti null
      */
-    private String applicaNotifica(NotificaSdi n, FiscalDocument fd) throws IOException {
+    private String applicaNotifica(NotificaSdi n, FiscalDocument fd, Esecutore esecutore) throws IOException {
         String msgScarto = null;
         switch (n.esito()) {
             case ESITO_CONSEGNA -> {
-                fiscalDocumentDAO.updateSdiAccepted(fd.getId(), n.dataConsegna());
+                fiscalDocumentDAO.updateSdiAccepted(fd.getId(), ESITO_CONSEGNA, n.dataConsegna());
                 log.info("SdiRispostaService - RC: documento {} accettato (consegna {})",
                         fd.getDocumentNumber(), n.dataConsegna());
             }
@@ -303,7 +344,7 @@ public class SdiRispostaService {
                 // La fattura è emessa e valida: lo SDI l'ha messa nel cassetto fiscale del
                 // destinatario (esito tipico per i privati, CodiceDestinatario 0000000).
                 // Non è un errore: un nuovo invio creerebbe una seconda fattura.
-                fiscalDocumentDAO.updateSdiAccepted(fd.getId(), null);
+                fiscalDocumentDAO.updateSdiAccepted(fd.getId(), ESITO_MANCATA_CONSEGNA, null);
                 log.info("SdiRispostaService - MC per {}: fattura consegnata nel cassetto fiscale "
                         + "del destinatario", fd.getDocumentNumber());
             }
@@ -325,8 +366,11 @@ public class SdiRispostaService {
         String anno = fd.getIssueDate() != null ? String.valueOf(fd.getIssueDate().getYear()) : null;
         archivia(n.file(), n.nomeFileFattura(), n.pivaFattura(), anno, n.progressivo(), n.esito(), fd.getSdiFilePath());
 
+        // Audit esplicito: tenant del documento (anche per la verifica globale del super_admin,
+        // che non ha tenant nel contesto) ed esecutore passato dal chiamante ("system" nel job)
         auditService.log("sdi.risposta." + n.esito().toLowerCase(Locale.ITALY), "FiscalDocument", fd.getId(),
-                "Ricevuto esito SDI " + n.esito() + " per progressivo " + n.progressivo());
+                "Ricevuto esito SDI " + n.esito() + " per progressivo " + n.progressivo(),
+                fd.getFkTenantId(), esecutore.utenteId(), null, esecutore.email());
         return msgScarto;
     }
 
@@ -371,15 +415,15 @@ public class SdiRispostaService {
      * (stato, identificativo, archiviazione, audit). Solo per una notifica in incoming/ o in
      * non_abbinati/, del progressivo attuale e con documento 'sent_sdi' (tranne MT).
      * Le scritture a DB precedono l'archiviazione: se lo spostamento del file fallisce la
-     * transazione viene annullata.
+     * transazione viene annullata. Non dipende da sdi_abilitato (migration 046): applicare una
+     * risposta non trasmette nulla.
      *
      * @throws NoSuchElementException   documento inesistente o di altro tenant
      * @throws IllegalArgumentException nome notifica non conforme
-     * @throws IllegalStateException    SDI disabilitato, notifica assente o non applicabile
+     * @throws IllegalStateException    notifica assente o non applicabile
      */
     @Transactional
     public String applica(Integer tenantId, Integer documentId, String nomeFile) {
-        sdiXmlService.verificaSdiAbilitato(tenantId);
         FiscalDocument fd = documento(tenantId, documentId);
         if (nomeFile == null || !NOME_RISPOSTA.matcher(nomeFile).matches()) {
             // Il regex non ammette separatori: niente percorsi fuori dalle cartelle SDI
@@ -406,7 +450,7 @@ public class SdiRispostaService {
             throw new IllegalStateException(v.getMotivo() + (v.getAvviso() != null ? ". " + v.getAvviso() : ""));
         }
         try {
-            applicaNotifica(n, fd);
+            applicaNotifica(n, fd, Esecutore.daContesto());
         } catch (IOException e) {
             throw new IllegalStateException("Archiviazione della notifica " + nomeFile + " non riuscita: " + e.getMessage(), e);
         }
@@ -423,12 +467,12 @@ public class SdiRispostaService {
      * Carica a mano una notifica del documento e la salva in incoming/: si applica poi con
      * {@link #applica}. Controlli: dimensione, nome IT{piva}_{progressivo attuale}_{esito}_{n}.xml,
      * XML sicuro (niente DOCTYPE/XXE), radice coerente con l'esito, NomeFile della fattura del
-     * documento, nessuna sovrascrittura.
+     * documento, nessuna sovrascrittura. Non dipende da sdi_abilitato (migration 046): caricare
+     * una risposta non trasmette nulla.
      *
      * @throws NotificaGiaPresenteException una notifica con lo stesso nome esiste già (409)
      */
     public SdiNotificaDTO carica(Integer tenantId, Integer documentId, MultipartFile upload) {
-        sdiXmlService.verificaSdiAbilitato(tenantId);
         FiscalDocument fd = documento(tenantId, documentId);
         String attuale = vuotoANull(fd.getSdiProgressivo());
         if (attuale == null) {
@@ -549,6 +593,42 @@ public class SdiRispostaService {
                     + ": l'esito si applica solo a un documento in attesa di risposta (sent_sdi)").build();
         }
         return b.applicabile(true).build();
+    }
+
+    // ────────────────────────────── riepilogo (dashboard) ──────────────────────────────
+
+    /** Esiti non abbinati del tenant: quanti sono e data del più recente (null se nessuno). */
+    public record NonAbbinati(int numero, java.time.LocalDateTime ultimo) {
+        static final NonAbbinati NESSUNO = new NonAbbinati(0, null);
+    }
+
+    /**
+     * Notifiche del tenant ferme in elaborati/non_abbinati/. La cartella è unica per tutti i
+     * tenant: si contano solo i file con prefisso IT{piva}_ (stessa regola di
+     * {@link #elaboraRisposte}); quelli con nome non conforme non sono attribuibili e restano
+     * fuori. Sola lettura, una sola scansione della cartella; non lancia eccezioni.
+     */
+    public NonAbbinati nonAbbinatiDelTenant(Integer tenantId) {
+        String piva = sdiXmlService.identificativoFiscale(tenantId);
+        if (piva == null || piva.isBlank()) return NonAbbinati.NESSUNO;
+        String prefisso = "IT" + piva.replaceAll("[^A-Za-z0-9]", "").toUpperCase(Locale.ITALY) + "_";
+        Path dir = Path.of(sdiElaboratiPath, CARTELLA_NON_ABBINATI);
+        if (!Files.isDirectory(dir)) return NonAbbinati.NESSUNO;
+        try (Stream<Path> s = Files.list(dir)) {
+            List<Path> files = s.filter(Files::isRegularFile)
+                    .filter(p -> p.getFileName().toString().toUpperCase(Locale.ITALY).startsWith(prefisso))
+                    .toList();
+            java.time.LocalDateTime ultimo = null;
+            for (Path p : files) {
+                java.time.LocalDateTime t = java.time.LocalDateTime.ofInstant(
+                        Files.getLastModifiedTime(p).toInstant(), java.time.ZoneId.systemDefault());
+                if (ultimo == null || t.isAfter(ultimo)) ultimo = t;
+            }
+            return new NonAbbinati(files.size(), ultimo);
+        } catch (IOException e) {
+            log.warn("SdiRispostaService.nonAbbinatiDelTenant() - lettura {} non riuscita: {}", dir, e.getMessage());
+            return NonAbbinati.NESSUNO;
+        }
     }
 
     private FiscalDocument documento(Integer tenantId, Integer documentId) {
@@ -750,14 +830,24 @@ public class SdiRispostaService {
     }
 
     private SdiElaborazioneResultDTO build(int elaborati, int accettati, int scartati,
-                                           int metadati, int errori, List<String> dettagli) {
+                                           int metadati, int errori, int nonAbbinati, List<String> dettagli) {
         return SdiElaborazioneResultDTO.builder()
                 .elaborati(elaborati)
                 .accettati(accettati)
                 .scartati(scartati)
                 .metadati(metadati)
                 .errori(errori)
+                .nonAbbinati(nonAbbinati)
                 .dettagli(dettagli)
+                .build();
+    }
+
+    /** Elaborazione non eseguita: un solo errore bloccante, anche nei dettagli per il pulsante. */
+    private static SdiElaborazioneResultDTO bloccata(String errore, int errori) {
+        return SdiElaborazioneResultDTO.builder()
+                .errori(errori)
+                .errore(errore)
+                .dettagli(List.of(errore))
                 .build();
     }
 }

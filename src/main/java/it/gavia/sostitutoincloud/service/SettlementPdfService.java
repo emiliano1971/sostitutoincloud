@@ -8,6 +8,7 @@ import it.gavia.sostitutoincloud.dto.settlement.SettlementDetailDTO;
 import it.gavia.sostitutoincloud.model.OwnerProfile;
 import it.gavia.sostitutoincloud.model.Tenant;
 import it.gavia.sostitutoincloud.util.PdfTemplateLoader;
+import it.gavia.sostitutoincloud.util.PdfFont;
 import it.gavia.sostitutoincloud.util.TenantAddressUtils;
 import lombok.extern.log4j.Log4j2;
 import org.springframework.beans.factory.annotation.Value;
@@ -97,7 +98,8 @@ public class SettlementPdfService {
             html = html.replace("{" + e.getKey() + "}", e.getValue());
         }
 
-        // 5. Render PDF
+        // 5. Render PDF: caratteri senza glifo nei font incorporati (es. cinese) → □
+        html = PdfFont.perHtml(html, "liquidazione id=" + settlementId);
         byte[] pdf = renderPdf(html);
 
         log.info("SettlementPdfService.generaPdf() - settlementId={} ownerName={} bytes={}",
@@ -274,6 +276,7 @@ public class SettlementPdfService {
         try {
             ByteArrayOutputStream baos = new ByteArrayOutputStream();
             PdfRendererBuilder builder = new PdfRendererBuilder();
+            PdfFont.registra(builder);
             builder.withHtmlContent(html, null);
             builder.toStream(baos);
             builder.run();

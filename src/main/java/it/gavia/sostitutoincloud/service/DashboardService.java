@@ -4,29 +4,39 @@ import it.gavia.sostitutoincloud.dao.BookingDAO;
 import it.gavia.sostitutoincloud.dao.BookingSplitEconomicoDAO;
 import it.gavia.sostitutoincloud.dao.F24RecordDAO;
 import it.gavia.sostitutoincloud.dao.FiscalDocumentDAO;
+import it.gavia.sostitutoincloud.dao.SdiEsitoDAO;
 import it.gavia.sostitutoincloud.dao.SettlementDAO;
 import it.gavia.sostitutoincloud.dao.StatoDocumentoDAO;
 import it.gavia.sostitutoincloud.dao.StatoPrenotazioneDAO;
 import it.gavia.sostitutoincloud.dao.TipoDocumentoDAO;
 import it.gavia.sostitutoincloud.dto.dashboard.DashboardDTO;
 import it.gavia.sostitutoincloud.dto.dashboard.MensileDTO;
+import it.gavia.sostitutoincloud.dto.dashboard.SdiRiepilogoDTO;
 import it.gavia.sostitutoincloud.model.Booking;
 import it.gavia.sostitutoincloud.model.F24Record;
 import it.gavia.sostitutoincloud.model.FiscalDocument;
+import it.gavia.sostitutoincloud.model.SdiEsito;
 import it.gavia.sostitutoincloud.model.Settlement;
+import it.gavia.sostitutoincloud.model.StatoDocumento;
+import it.gavia.sostitutoincloud.model.TipoDocumento;
+import it.gavia.sostitutoincloud.util.TermineReinvioSdi;
 import lombok.extern.log4j.Log4j2;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.time.temporal.ChronoUnit;
 import java.time.YearMonth;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -43,6 +53,13 @@ public class DashboardService {
     private final BookingSplitEconomicoDAO splitEconomicoDAO;
     private final TipoDocumentoDAO tipoDocumentoDAO;
     private final SdiXmlService sdiXmlService;
+    private final SdiEsitoDAO sdiEsitoDAO;
+    private final SdiRispostaService sdiRispostaService;
+
+    /** Righe dell'elenco breve della card "Esito KO". */
+    static final int MAX_ELENCO_KO = 5;
+    /** Primo codice errore nel formato "[codice] descrizione; " di sdi_error_msg. */
+    private static final Pattern CODICE_ERRORE = Pattern.compile("\\[([^\\]]+)\\]");
 
     public DashboardService(BookingDAO bookingDAO,
                             FiscalDocumentDAO fiscalDocumentDAO,
@@ -52,7 +69,11 @@ public class DashboardService {
                             StatoDocumentoDAO statoDocumentoDAO,
                             BookingSplitEconomicoDAO splitEconomicoDAO,
                             TipoDocumentoDAO tipoDocumentoDAO,
-                            SdiXmlService sdiXmlService) {
+                            SdiXmlService sdiXmlService,
+                            SdiEsitoDAO sdiEsitoDAO,
+                            SdiRispostaService sdiRispostaService) {
+        this.sdiEsitoDAO = sdiEsitoDAO;
+        this.sdiRispostaService = sdiRispostaService;
         this.tipoDocumentoDAO = tipoDocumentoDAO;
         this.sdiXmlService = sdiXmlService;
         this.splitEconomicoDAO = splitEconomicoDAO;
@@ -64,8 +85,12 @@ public class DashboardService {
         this.statoDocumentoDAO = statoDocumentoDAO;
     }
 
-    public DashboardDTO getDashboard(Integer tenantId) {
-        log.info("DashboardService.getDashboard() - tenantId={}", tenantId);
+    /**
+     * @param conRiepilogoSdi true solo per TENANT_ADMIN (deciso dal controller): aggiunge il
+     *                        blocco "sdi" delle card di fatturazione elettronica
+     */
+    public DashboardDTO getDashboard(Integer tenantId, boolean conRiepilogoSdi) {
+        log.info("DashboardService.getDashboard() - tenantId={} riepilogoSdi={}", tenantId, conRiepilogoSdi);
 
         List<Booking> allBookings = bookingDAO.findByTenantId(tenantId);
 
@@ -228,6 +253,101 @@ public class DashboardService {
                 .ricaviMeseCorrente(ricaviMeseCorrente)
                 .ricaviMesePrecedente(ricaviMesePrecedente)
                 .ricaviUltimi12Mesi(ricaviUltimi12Mesi)
+                .sdi(conRiepilogoSdi ? riepilogoSdi(tenantId, allDocs, oggi) : null)
+                .build();
+    }
+
+    /**
+     * Card di fatturazione elettronica, calcolate in memoria sui documenti del tenant già letti
+     * (nessuna query per documento). Fatture PM e note di credito, ciascuna una volta; ricevute
+     * escluse (non vanno allo SDI), annullati esclusi dal loro stato.
+     * - In attesa: sent_sdi, qualsiasi anno.
+     * - Esito OK: accepted (RC e MC) con data di emissione nell'anno corrente, come la lista.
+     * - Esito KO: rejected + error, qualsiasi anno; termine di reinvio solo per rejected.
+     */
+    SdiRiepilogoDTO riepilogoSdi(Integer tenantId, List<FiscalDocument> docs, LocalDate oggi) {
+        Map<Integer, String> statoPerId = statoDocumentoDAO.findAll().stream()
+                .collect(Collectors.toMap(StatoDocumento::getId, StatoDocumento::getCodice));
+        Map<Integer, String> tipoPerId = tipoDocumentoDAO.findAll().stream()
+                .collect(Collectors.toMap(TipoDocumento::getId, TipoDocumento::getCodice));
+        Integer esitoMcId = sdiEsitoDAO.findByCodice("MC").map(SdiEsito::getId).orElse(null);
+
+        List<FiscalDocument> sdiDocs = docs.stream()
+                .filter(d -> Set.of("fattura", "nota_credito").contains(tipoPerId.get(d.getFkTipoDocumentoId())))
+                .toList();
+
+        List<FiscalDocument> inAttesa = sdiDocs.stream()
+                .filter(d -> "sent_sdi".equals(statoPerId.get(d.getFkStatoDocumentoId()))).toList();
+        int manuali = (int) inAttesa.stream()
+                .filter(d -> d.getSdiProgressivo() == null || d.getSdiProgressivo().isBlank()).count();
+        Integer piuVecchio = inAttesa.stream()
+                .map(FiscalDocument::getSdiSentAt).filter(Objects::nonNull)
+                .min(Comparator.naturalOrder())
+                .map(t -> (int) ChronoUnit.DAYS.between(t.toLocalDate(), oggi))
+                .orElse(null);
+
+        List<FiscalDocument> accettati = sdiDocs.stream()
+                .filter(d -> "accepted".equals(statoPerId.get(d.getFkStatoDocumentoId())))
+                .filter(d -> d.getIssueDate() != null && d.getIssueDate().getYear() == oggi.getYear())
+                .toList();
+        int mc = (int) accettati.stream()
+                .filter(d -> esitoMcId != null && esitoMcId.equals(d.getFkSdiEsitoId())).count();
+
+        List<SdiRiepilogoDTO.KoDTO> ko = sdiDocs.stream()
+                .filter(d -> Set.of("rejected", "error").contains(statoPerId.get(d.getFkStatoDocumentoId())))
+                .map(d -> rigaKo(d, statoPerId.get(d.getFkStatoDocumentoId()), tipoPerId.get(d.getFkTipoDocumentoId()), oggi))
+                .sorted(ORDINE_KO)
+                .toList();
+
+        SdiRispostaService.NonAbbinati nonAbbinati = sdiRispostaService.nonAbbinatiDelTenant(tenantId);
+
+        return SdiRiepilogoDTO.builder()
+                .inAttesa(inAttesa.size())
+                .inAttesaManuali(manuali)
+                .inAttesaPiuVecchioGiorni(piuVecchio)
+                .anno(oggi.getYear())
+                .accettatiAnno(accettati.size())
+                .mancataConsegnaAnno(mc)
+                .ko(ko.size())
+                .koUrgenti((int) ko.stream().filter(SdiRiepilogoDTO.KoDTO::isUrgente).count())
+                .koElenco(ko.subList(0, Math.min(MAX_ELENCO_KO, ko.size())))
+                .giorniTermine(TermineReinvioSdi.GIORNI_TERMINE)
+                .sogliaUrgenza(TermineReinvioSdi.SOGLIA_URGENZA)
+                .unitaGiorni(TermineReinvioSdi.unita())
+                .nonAbbinati(nonAbbinati.numero())
+                .nonAbbinatiUltimo(nonAbbinati.ultimo())
+                .build();
+    }
+
+    /**
+     * Ordine dell'elenco KO: prima gli scarti con termine (rimanenti crescenti, superati in
+     * testa), poi gli altri dal più vecchio; a parità il numero documento.
+     */
+    private static final Comparator<SdiRiepilogoDTO.KoDTO> ORDINE_KO = Comparator
+            .comparing((SdiRiepilogoDTO.KoDTO k) -> k.getGiorniRimanenti() == null)
+            .thenComparing(SdiRiepilogoDTO.KoDTO::getGiorniRimanenti, Comparator.nullsLast(Comparator.naturalOrder()))
+            .thenComparing(SdiRiepilogoDTO.KoDTO::getDataScarto, Comparator.nullsLast(Comparator.naturalOrder()))
+            .thenComparing(SdiRiepilogoDTO.KoDTO::getDocumentNumber, Comparator.nullsLast(Comparator.naturalOrder()));
+
+    private SdiRiepilogoDTO.KoDTO rigaKo(FiscalDocument d, String stato, String tipo, LocalDate oggi) {
+        LocalDate data = d.getSdiEsitoAt() != null ? d.getSdiEsitoAt().toLocalDate() : null;
+        String codice = null;
+        if ("rejected".equals(stato) && d.getSdiErrorMsg() != null) {
+            Matcher m = CODICE_ERRORE.matcher(d.getSdiErrorMsg());
+            if (m.find()) codice = m.group(1).trim();
+        }
+        boolean conTermine = "rejected".equals(stato) && data != null;
+        return SdiRiepilogoDTO.KoDTO.builder()
+                .documentId(d.getId())
+                .documentNumber(d.getDocumentNumber())
+                .tipoDocumento(tipo)
+                .stato(stato)
+                .codiceErrore(codice)
+                .dataScarto(data)
+                .giorniTrascorsi(data != null ? TermineReinvioSdi.giorniTrascorsi(data, oggi) : null)
+                .giorniRimanenti(conTermine ? TermineReinvioSdi.giorniRimanenti(data, oggi) : null)
+                .scadenza(conTermine ? TermineReinvioSdi.scadenza(data) : null)
+                .urgente(conTermine && TermineReinvioSdi.urgente(data, oggi))
                 .build();
     }
 }

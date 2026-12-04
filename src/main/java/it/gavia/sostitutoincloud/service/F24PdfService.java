@@ -9,6 +9,7 @@ import it.gavia.sostitutoincloud.model.CodiceTributo;
 import it.gavia.sostitutoincloud.model.F24Record;
 import it.gavia.sostitutoincloud.model.Tenant;
 import it.gavia.sostitutoincloud.model.TenantSettings;
+import it.gavia.sostitutoincloud.util.PdfFont;
 import lombok.extern.log4j.Log4j2;
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
@@ -155,7 +156,10 @@ public class F24PdfService {
             campi.put("saldo_finale_euro", nz(dto.getSaldoFinaleEuro()));
             campi.put("saldo_finale_cent", nz(dto.getSaldoFinaleCent()));
 
-            for (Map.Entry<String, String> entry : campi.entrySet()) {
+            // Font Unicode incorporato per tutti i campi (Helvetica WinAnsi non ha č, ū, cirillico…)
+            Map<String, String> valori = PdfFont.applicaAModulo(doc, acroForm, campi, "F24 id=" + f24RecordId);
+
+            for (Map.Entry<String, String> entry : valori.entrySet()) {
                 PDField field = acroForm.getField(entry.getKey());
                 if (field != null) {
                     field.setValue(entry.getValue());

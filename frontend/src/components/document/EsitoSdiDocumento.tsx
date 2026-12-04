@@ -6,7 +6,6 @@ import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
-import SdiDisabilitatoTooltip from '@/components/document/SdiDisabilitatoTooltip';
 import {
   applicaSdiEsito, caricaSdiNotifica, getSdiEsito, type SdiEsitoDocumento, type SdiNotifica,
 } from '@/api/documentApi';
@@ -35,7 +34,6 @@ interface Props {
   documentId: number;
   /** Solo tenant_admin applica e carica: gli altri vedono solo l'elenco. */
   puoModificare: boolean;
-  sdiDisabilitato: boolean;
   /** Dopo un esito applicato: il dettaglio documento si ricarica. */
   onApplicato: () => void;
 }
@@ -43,9 +41,10 @@ interface Props {
 /**
  * Controllo dell'esito SDI del singolo documento: elenco delle notifiche trovate (attuale e
  * invii precedenti) con gli errori di scarto, "Applica esito" con conferma e caricamento a
- * mano di una notifica, che va in incoming/ e si applica poi dall'elenco.
+ * mano di una notifica, che va in incoming/ e si applica poi dall'elenco. Non dipende da
+ * "Invio SDI abilitato": leggere e applicare le risposte non trasmette nulla (migration 046).
  */
-const EsitoSdiDocumento = ({ documentId, puoModificare, sdiDisabilitato, onApplicato }: Props) => {
+const EsitoSdiDocumento = ({ documentId, puoModificare, onApplicato }: Props) => {
   const { toast } = useToast();
   const [esito, setEsito] = useState<SdiEsitoDocumento | null>(null);
   const [loading, setLoading] = useState(false);
@@ -99,8 +98,6 @@ const EsitoSdiDocumento = ({ documentId, puoModificare, sdiDisabilitato, onAppli
     }
   };
 
-  const bloccoModifica = sdiDisabilitato;
-
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap gap-2">
@@ -109,14 +106,12 @@ const EsitoSdiDocumento = ({ documentId, puoModificare, sdiDisabilitato, onAppli
           Controlla esito SDI
         </Button>
         {puoModificare && (
-          <SdiDisabilitatoTooltip disabilitato={bloccoModifica}>
-            <Button variant="ghost" size="sm" className="gap-2" disabled={caricando || bloccoModifica}
-              onClick={() => inputFile.current?.click()}
-              title={bloccoModifica ? undefined : 'Carica a mano una notifica SDI (RC, NS, MC, MT) del progressivo attuale'}>
-              {caricando ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
-              Carica notifica
-            </Button>
-          </SdiDisabilitatoTooltip>
+          <Button variant="ghost" size="sm" className="gap-2" disabled={caricando}
+            onClick={() => inputFile.current?.click()}
+            title="Carica a mano una notifica SDI (RC, NS, MC, MT) del progressivo attuale">
+            {caricando ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
+            Carica notifica
+          </Button>
         )}
         <input ref={inputFile} type="file" accept=".xml,application/xml,text/xml" className="hidden"
           onChange={e => carica(e.target.files?.[0])} />
@@ -163,12 +158,10 @@ const EsitoSdiDocumento = ({ documentId, puoModificare, sdiDisabilitato, onAppli
                   )}
                   {n.applicabile ? (
                     puoModificare && (
-                      <SdiDisabilitatoTooltip disabilitato={bloccoModifica}>
-                        <Button size="sm" variant="outline" disabled={bloccoModifica || applicando}
-                          onClick={() => setDaApplicare(n)}>
-                          Applica esito
-                        </Button>
-                      </SdiDisabilitatoTooltip>
+                      <Button size="sm" variant="outline" disabled={applicando}
+                        onClick={() => setDaApplicare(n)}>
+                        Applica esito
+                      </Button>
                     )
                   ) : (
                     n.motivo && !n.erroreLettura && <p className="text-muted-foreground">{n.motivo}</p>

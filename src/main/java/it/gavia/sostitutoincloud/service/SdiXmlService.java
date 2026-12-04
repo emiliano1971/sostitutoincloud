@@ -25,6 +25,7 @@ import it.gavia.sostitutoincloud.model.Tenant;
 import it.gavia.sostitutoincloud.model.TenantSettings;
 import it.gavia.sostitutoincloud.model.TipoDocumento;
 import it.gavia.sostitutoincloud.util.CittaUtils;
+import it.gavia.sostitutoincloud.util.DocumentoFiscaleUtils;
 import it.gavia.sostitutoincloud.util.NazioneUtils;
 import lombok.extern.log4j.Log4j2;
 import org.springframework.beans.factory.annotation.Value;
@@ -93,6 +94,12 @@ public class SdiXmlService {
     private static final int MAX_INDIRIZZO = 60;
     /** Lunghezza massima di Sede/Comune nel tracciato FatturaPA. */
     private static final int MAX_COMUNE = 60;
+    /** Lunghezze massime dei campi di testo del tracciato FPR12 (contate dopo la traslitterazione). */
+    private static final int MAX_NOME = 60;
+    private static final int MAX_DENOMINAZIONE = 80;
+    private static final int MAX_DESCRIZIONE = 1000;
+    private static final int MAX_CAUSALE = 200;
+    private static final int MAX_RIFERIMENTO_NORMATIVO = 100;
     /** Comune della Sede quando il dato manca. */
     static final String COMUNE_ND = "N.D.";
     private static final String PROVINCIA_DEFAULT = "RM";
@@ -199,6 +206,18 @@ public class SdiXmlService {
             throw new IllegalStateException(blocco);
         }
 
+        // 2c. Caratteri ammessi dal tracciato (errore SDI 00200): XML di prova con progressivo
+        // ANTEPRIMA, validato PRIMA del progressivo. Se non è conforme: 422, nessun progressivo
+        // consumato e documento non in 'error'. Le traslitterazioni non bloccano.
+        List<String> adattamenti = new ArrayList<>();
+        String nonAmmesso = DocumentoFiscaleUtils.carattereNonAmmessoSdi(buildXml(doc, fatturaCollegata, booking,
+                tenant, settings, property, piva, PROGRESSIVO_ANTEPRIMA, adattamenti));
+        if (nonAmmesso != null) {
+            log.warn("SdiXmlService.generaEInvia() - docId={} XML non conforme: {}", fiscalDocumentId, nonAmmesso);
+            throw new IllegalStateException("XML SDI non conforme al tracciato (" + nonAmmesso
+                    + "): invio bloccato prima del progressivo");
+        }
+
         // 3. Progressivo invio (contatore globale atomico)
         String progressivo = sdiProgressivoDAO.getNextProgressivo();
 
@@ -206,8 +225,10 @@ public class SdiXmlService {
         String nomeFile = "IT" + piva + "_" + progressivo + ".xml";
 
         try {
-            // 5. XML
-            String xml = buildXml(doc, fatturaCollegata, booking, tenant, settings, property, piva, progressivo);
+            // 5. XML definitivo (differisce dalla prova solo per ProgressivoInvio), rivalidato
+            String xml = buildXml(doc, fatturaCollegata, booking, tenant, settings, property, piva, progressivo,
+                    new ArrayList<>());
+            verificaCaratteriSdi(xml);
 
             // 6-7. Directory e scrittura file in outgoing/ (lo legge il tunnel SDI)
             Path dir = Path.of(sdiOutgoingPath);
@@ -231,7 +252,8 @@ public class SdiXmlService {
 
             // 9. Audit
             auditService.log("sdi.genera", "FiscalDocument", fiscalDocumentId,
-                    "Generato XML SDI: " + nomeFile);
+                    "Generato XML SDI: " + nomeFile
+                            + (adattamenti.isEmpty() ? "" : " — " + avvisoAdattamenti(adattamenti)));
 
             // 10.
             log.info("SdiXmlService.generaEInvia() - docId={} file={}", fiscalDocumentId, filePath);
@@ -389,6 +411,49 @@ public class SdiXmlService {
      * @throws IllegalStateException  ricevuta owner o dati mancanti
      */
     public SdiFileDTO generaXmlRuntime(Integer tenantId, Integer fiscalDocumentId) {
+        DatiXml d = caricaDatiXml(tenantId, fiscalDocumentId);
+        String progressivo = notBlank(d.doc().getSdiProgressivo()) ? d.doc().getSdiProgressivo() : PROGRESSIVO_ANTEPRIMA;
+        List<String> adattamenti = new ArrayList<>();
+        String xml = buildXml(d.doc(), d.fatturaCollegata(), d.booking(), d.tenant(), d.settings(), d.property(),
+                d.piva(), progressivo, adattamenti);
+        String nomeFile = "IT" + d.piva() + "_" + progressivo + ".xml";
+        // Download e ZIP non si bloccano: blocco, testi adattati e caratteri non ammessi viaggiano come avviso
+        String avvisoTesto = avvisoTesto(xml, adattamenti);
+        String avviso = unisci(motivoBloccoInvio(d.booking()), avvisoTesto);
+        log.info("SdiXmlService.generaXmlRuntime() - docId={} file={} avviso={}", fiscalDocumentId, nomeFile, avviso);
+        return SdiFileDTO.builder()
+                .nomeFile(nomeFile)
+                .contenuto(xml.getBytes(StandardCharsets.UTF_8))
+                .avviso(avviso)
+                .avvisoTesto(avvisoTesto)
+                .build();
+    }
+
+    /**
+     * Avviso non bloccante sui testi dell'XML adattati al tracciato (traslitterazioni, alfabeti
+     * non latini, tagli) o sui caratteri non ammessi, per il pannello SDI del dettaglio documento.
+     * XML costruito in memoria: nessun progressivo, nessuna scrittura.
+     *
+     * @return null se nulla da segnalare o se l'XML non è generabile (il motivo lo dà il resto del pannello)
+     */
+    public String avvisoTestoXml(Integer tenantId, Integer fiscalDocumentId) {
+        try {
+            DatiXml d = caricaDatiXml(tenantId, fiscalDocumentId);
+            List<String> adattamenti = new ArrayList<>();
+            String xml = buildXml(d.doc(), d.fatturaCollegata(), d.booking(), d.tenant(), d.settings(), d.property(),
+                    d.piva(), PROGRESSIVO_ANTEPRIMA, adattamenti);
+            return avvisoTesto(xml, adattamenti);
+        } catch (RuntimeException e) {
+            log.debug("SdiXmlService.avvisoTestoXml() - docId={} XML non generabile: {}", fiscalDocumentId, e.getMessage());
+            return null;
+        }
+    }
+
+    /** Dati per costruire l'XML di un documento (download, ZIP, avviso del dettaglio). */
+    private record DatiXml(FiscalDocument doc, FiscalDocument fatturaCollegata, Booking booking, Tenant tenant,
+                           TenantSettings settings, Property property, String piva) {}
+
+    private DatiXml caricaDatiXml(Integer tenantId, Integer fiscalDocumentId) {
         FiscalDocument doc = caricaTrasmissibile(tenantId, fiscalDocumentId);
         FiscalDocument fatturaCollegata = CODICE_NOTA_CREDITO.equals(codiceTipo(doc)) ? fatturaCollegata(doc) : null;
 
@@ -407,17 +472,37 @@ public class SdiXmlService {
             throw new IllegalStateException(
                     "Partita IVA o codice fiscale del tenant mancanti: obbligatori per l'XML SDI");
         }
-        String progressivo = notBlank(doc.getSdiProgressivo()) ? doc.getSdiProgressivo() : PROGRESSIVO_ANTEPRIMA;
-        String xml = buildXml(doc, fatturaCollegata, booking, tenant, settings, property, piva, progressivo);
-        String nomeFile = "IT" + piva + "_" + progressivo + ".xml";
-        // Download e ZIP non si bloccano: il motivo viaggia come avviso
-        String avviso = motivoBloccoInvio(booking);
-        log.info("SdiXmlService.generaXmlRuntime() - docId={} file={} avviso={}", fiscalDocumentId, nomeFile, avviso);
-        return SdiFileDTO.builder()
-                .nomeFile(nomeFile)
-                .contenuto(xml.getBytes(StandardCharsets.UTF_8))
-                .avviso(avviso)
-                .build();
+        return new DatiXml(doc, fatturaCollegata, booking, tenant, settings, property, piva);
+    }
+
+    /** Testi adattati e, per sicurezza, primo carattere non ammesso rimasto nell'XML; null se nulla. */
+    private static String avvisoTesto(String xml, List<String> adattamenti) {
+        String nonAmmesso = DocumentoFiscaleUtils.carattereNonAmmessoSdi(xml);
+        return unisci(adattamenti.isEmpty() ? null : avvisoAdattamenti(adattamenti),
+                nonAmmesso == null ? null : "XML non conforme al tracciato SDI: " + nonAmmesso);
+    }
+
+    private static String avvisoAdattamenti(List<String> adattamenti) {
+        return "Dati adattati ai caratteri ammessi dallo SDI: " + String.join("; ", adattamenti);
+    }
+
+    private static String unisci(String a, String b) {
+        if (a == null) return b;
+        if (b == null) return a;
+        return a + " — " + b;
+    }
+
+    /**
+     * Caratteri ammessi dal tracciato FatturaPA (errore SDI 00200): tab, LF, CR, U+0020–U+007E,
+     * U+00A0–U+00FF.
+     *
+     * @throws IllegalStateException al primo carattere non ammesso
+     */
+    static void verificaCaratteriSdi(String xml) {
+        String nonAmmesso = DocumentoFiscaleUtils.carattereNonAmmessoSdi(xml);
+        if (nonAmmesso != null) {
+            throw new IllegalStateException("XML SDI non conforme al tracciato: " + nonAmmesso);
+        }
     }
 
     /**
@@ -505,6 +590,9 @@ public class SdiXmlService {
                 // avviso, per non contare due volte lo stesso documento
                 if (file.getAvviso() != null && !marcaManuale) {
                     scarti.getAvvisi().add(numero + ": " + file.getAvviso());
+                } else if (file.getAvvisoTesto() != null && marcaManuale) {
+                    // I testi adattati non impediscono la marcatura: restano un avviso
+                    scarti.getAvvisi().add(numero + ": " + file.getAvvisoTesto());
                 }
                 if (marcaManuale) {
                     try {
@@ -597,18 +685,25 @@ public class SdiXmlService {
      * @param fatturaCollegata fattura stornata se doc è una nota di credito (TD04), altrimenti null.
      *                         Nel TD04 tutti gli importi sono POSITIVI: è il tipo documento a
      *                         indicare lo storno (nel DB la NDC ha importi negativi).
+     * @param adattamenti      in uscita: campi di testo adattati al tracciato (traslitterati,
+     *                         ridotti o tagliati), per avvisi e audit. Solo l'XML cambia: dati e PDF no.
      */
     private String buildXml(FiscalDocument doc, FiscalDocument fatturaCollegata, Booking booking, Tenant tenant,
                             TenantSettings settings, Property property,
-                            String piva, String progressivo) {
+                            String piva, String progressivo, List<String> adattamenti) {
         boolean notaCredito = fatturaCollegata != null;
         Cessionario cessionario = classificaCessionario(booking);
         boolean ospiteItaliano = cessionario.italiano();
         BigDecimal aliquota = nz(doc.getAliquotaIva());
-        String natura = settings != null && settings.getNaturaIvaEsente() != null
-                ? settings.getNaturaIvaEsente() : NATURA_ESENTE_DEFAULT;
         String regime = settings != null && settings.getRegimeFiscalePm() != null
                 ? settings.getRegimeFiscalePm() : REGIME_FISCALE_DEFAULT;
+        boolean forfettario = DocumentoFiscaleUtils.isForfettario(regime);
+        // RF19: sempre N2.2, l'impostazione natura_iva_esente del tenant è ignorata.
+        // Altri regimi: impostazione del tenant (invariato).
+        String natura = forfettario
+                ? DocumentoFiscaleUtils.NATURA_FORFETTARIO
+                : settings != null && settings.getNaturaIvaEsente() != null
+                        ? settings.getNaturaIvaEsente() : NATURA_ESENTE_DEFAULT;
         Indirizzo sedeTenant = sedeTenant(tenant);
         List<Linea> linee = notaCredito ? buildLineeNdc(doc) : buildLinee(doc, booking, aliquota);
 
@@ -662,19 +757,23 @@ public class SdiXmlService {
         }
         x.append("        <Anagrafica>\n");
         if (notBlank(tenant.getLegalName())) {
-            x.append("          <Denominazione>").append(esc(tenant.getLegalName())).append("</Denominazione>\n");
+            x.append("          <Denominazione>")
+                    .append(testo(adattamenti, "Denominazione cedente", tenant.getLegalName(), MAX_DENOMINAZIONE))
+                    .append("</Denominazione>\n");
         } else {
             String[] nc = splitNomeCognome(tenant.getDisplayName());
-            x.append("          <Nome>").append(esc(nc[0])).append("</Nome>\n");
-            x.append("          <Cognome>").append(esc(nc[1])).append("</Cognome>\n");
+            x.append("          <Nome>").append(testo(adattamenti, "Nome cedente", nc[0], MAX_NOME)).append("</Nome>\n");
+            x.append("          <Cognome>").append(testo(adattamenti, "Cognome cedente", nc[1], MAX_NOME)).append("</Cognome>\n");
         }
         x.append("        </Anagrafica>\n");
         x.append("        <RegimeFiscale>").append(esc(regime)).append("</RegimeFiscale>\n");
         x.append("      </DatiAnagrafici>\n");
         x.append("      <Sede>\n");
-        x.append("        <Indirizzo>").append(esc(sedeTenant.indirizzo)).append("</Indirizzo>\n");
+        x.append("        <Indirizzo>").append(testo(adattamenti, "Indirizzo cedente", sedeTenant.indirizzo, MAX_INDIRIZZO))
+                .append("</Indirizzo>\n");
         x.append("        <CAP>").append(esc(sedeTenant.cap)).append("</CAP>\n");
-        x.append("        <Comune>").append(esc(sedeTenant.comune)).append("</Comune>\n");
+        x.append("        <Comune>").append(testo(adattamenti, "Comune cedente", sedeTenant.comune, MAX_COMUNE))
+                .append("</Comune>\n");
         if (notBlank(sedeTenant.provincia)) {
             x.append("        <Provincia>").append(esc(sedeTenant.provincia)).append("</Provincia>\n");
         }
@@ -695,8 +794,9 @@ public class SdiXmlService {
             // IdPaese ISO e IdCodice = identificativo estero, oppure 0000000 se manca (CF fittizio
             // EST... o nessun CF). Senza paese ISO l'invio è bloccato; qui si arriva solo dal
             // download/ZIP, che riportano l'avviso, e IdPaese resta XX.
-            String idCodice = notBlank(cfOspite) && !cfEstero(cfOspite)
-                    ? tronca(soloAlfanumerico(cfOspite), MAX_ID_CODICE) : "";
+            // Codice: solo A-Z e 0-9 (ASCII), taglio diretto
+            String idCodice = notBlank(cfOspite) && !cfEstero(cfOspite) ? soloAlfanumerico(cfOspite) : "";
+            idCodice = idCodice.substring(0, Math.min(idCodice.length(), MAX_ID_CODICE));
             x.append("        <IdFiscaleIVA>\n");
             x.append("          <IdPaese>").append(esc(paeseXml(cessionario))).append("</IdPaese>\n");
             x.append("          <IdCodice>").append(esc(idCodice.isEmpty() ? ID_CODICE_ESTERO_ASSENTE : idCodice))
@@ -707,10 +807,12 @@ public class SdiXmlService {
         String nomeOspite = notBlank(booking.getGuestName()) ? booking.getGuestName().trim() : "Cliente";
         if (nomeOspite.contains(" ")) {
             String[] nc = splitNomeCognome(nomeOspite);
-            x.append("          <Nome>").append(esc(nc[0])).append("</Nome>\n");
-            x.append("          <Cognome>").append(esc(nc[1])).append("</Cognome>\n");
+            x.append("          <Nome>").append(testo(adattamenti, "Nome ospite", nc[0], MAX_NOME)).append("</Nome>\n");
+            x.append("          <Cognome>").append(testo(adattamenti, "Cognome ospite", nc[1], MAX_NOME)).append("</Cognome>\n");
         } else {
-            x.append("          <Denominazione>").append(esc(nomeOspite)).append("</Denominazione>\n");
+            x.append("          <Denominazione>")
+                    .append(testo(adattamenti, "Nome ospite", nomeOspite, MAX_DENOMINAZIONE))
+                    .append("</Denominazione>\n");
         }
         x.append("        </Anagrafica>\n");
         x.append("      </DatiAnagrafici>\n");
@@ -722,16 +824,19 @@ public class SdiXmlService {
             comuneOspite = property != null && notBlank(property.getCity()) ? property.getCity() : COMUNE_ND;
         } else {
             String citta = CittaUtils.normalizza(booking.getGuestCitta());
-            comuneOspite = citta != null ? tronca(citta, MAX_COMUNE) : COMUNE_ND;
+            comuneOspite = citta != null ? citta : COMUNE_ND;
         }
         // Straniero: indirizzo dell'ospite se presente (non usato per l'italiano, invariato)
         String indirizzoOspite = !ospiteItaliano && notBlank(booking.getGuestAddress())
-                ? tronca(booking.getGuestAddress().trim(), MAX_INDIRIZZO) : "Via generica 1";
+                ? booking.getGuestAddress().trim() : "Via generica 1";
         x.append("      <Sede>\n");
-        x.append("        <Indirizzo>").append(esc(indirizzoOspite)).append("</Indirizzo>\n");
+        x.append("        <Indirizzo>").append(testo(adattamenti, "Indirizzo ospite", indirizzoOspite, MAX_INDIRIZZO))
+                .append("</Indirizzo>\n");
         x.append("        <CAP>").append(CAP_DEFAULT).append("</CAP>\n");
-        x.append("        <Comune>").append(esc(comuneOspite)).append("</Comune>\n");
+        x.append("        <Comune>").append(testo(adattamenti, "Comune ospite", comuneOspite, MAX_COMUNE))
+                .append("</Comune>\n");
         if (ospiteItaliano) {
+            // Provincia cercata con il nome originale del comune (non traslitterato)
             x.append("        <Provincia>").append(esc(provinciaDaComune(comuneOspite))).append("</Provincia>\n");
         }
         x.append("        <Nazione>").append(esc(ospiteItaliano ? "IT" : paeseXml(cessionario))).append("</Nazione>\n");
@@ -755,6 +860,12 @@ public class SdiXmlService {
         }
         x.append("        <ImportoTotaleDocumento>").append(imp(totaleDocumento))
                 .append("</ImportoTotaleDocumento>\n");
+        if (forfettario) {
+            // Dicitura del forfettario (Causale: max 200 caratteri), anche nel TD04
+            x.append("        <Causale>")
+                    .append(testo(adattamenti, "Causale", DocumentoFiscaleUtils.DICITURA_FORFETTARIO, MAX_CAUSALE))
+                    .append("</Causale>\n");
+        }
         x.append("      </DatiGeneraliDocumento>\n");
         if (notaCredito) {
             x.append("      <DatiFattureCollegate>\n");
@@ -768,8 +879,11 @@ public class SdiXmlService {
         int n = 1;
         for (Linea l : linee) {
             x.append("      <DettaglioLinee>\n");
-            x.append("        <NumeroLinea>").append(n++).append("</NumeroLinea>\n");
-            x.append("        <Descrizione>").append(esc(l.descrizione)).append("</Descrizione>\n");
+            x.append("        <NumeroLinea>").append(n).append("</NumeroLinea>\n");
+            x.append("        <Descrizione>")
+                    .append(testo(adattamenti, "Descrizione riga " + n, l.descrizione, MAX_DESCRIZIONE))
+                    .append("</Descrizione>\n");
+            n++;
             x.append("        <Quantita>1.00</Quantita>\n");
             x.append("        <PrezzoUnitario>").append(imp(l.imponibile)).append("</PrezzoUnitario>\n");
             x.append("        <PrezzoTotale>").append(imp(l.imponibile)).append("</PrezzoTotale>\n");
@@ -787,12 +901,23 @@ public class SdiXmlService {
         }
         x.append("      <DatiRiepilogo>\n");
         x.append("        <AliquotaIVA>").append(imp(aliquota)).append("</AliquotaIVA>\n");
-        if (aliquota.compareTo(BigDecimal.ZERO) == 0) {
+        boolean conNatura = aliquota.compareTo(BigDecimal.ZERO) == 0;
+        if (conNatura) {
             x.append("        <Natura>").append(esc(natura)).append("</Natura>\n");
         }
         x.append("        <ImponibileImporto>").append(imp(totImponibile)).append("</ImponibileImporto>\n");
         x.append("        <Imposta>").append(imp(totImposta)).append("</Imposta>\n");
-        x.append("        <EsigibilitaIVA>I</EsigibilitaIVA>\n");
+        if (!conNatura) {
+            // EsigibilitaIVA solo per le operazioni con imposta: nessuna per le Nature N*
+            x.append("        <EsigibilitaIVA>I</EsigibilitaIVA>\n");
+        }
+        if (conNatura && forfettario) {
+            // RiferimentoNormativo: max 100 caratteri, la dicitura ne ha 85
+            x.append("        <RiferimentoNormativo>")
+                    .append(testo(adattamenti, "RiferimentoNormativo", DocumentoFiscaleUtils.DICITURA_FORFETTARIO,
+                            MAX_RIFERIMENTO_NORMATIVO))
+                    .append("</RiferimentoNormativo>\n");
+        }
         x.append("      </DatiRiepilogo>\n");
         if (totFuoriCampo.signum() > 0) {
             x.append("      <DatiRiepilogo>\n");
@@ -971,8 +1096,22 @@ public class SdiXmlService {
         return c.paeseIso() != null ? c.paeseIso() : "XX";
     }
 
-    private static String tronca(String v, int max) {
-        return v.length() > max ? v.substring(0, max) : v;
+    /**
+     * Campo di testo dell'XML: reso conforme al tracciato (DocumentoFiscaleUtils.testoSdi, con
+     * taglio a max caratteri), poi escape XML. Se il valore cambia l'adattamento è annotato.
+     */
+    private String testo(List<String> adattamenti, String campo, String valore, int max) {
+        DocumentoFiscaleUtils.TestoSdi t = DocumentoFiscaleUtils.testoSdi(valore, max);
+        if (t.modificato()) {
+            String voce = campo + " '" + valore.trim() + "' → '" + t.testo() + "'";
+            if (t.alfabetoNonLatino()) {
+                voce += campo.startsWith("Nome") || campo.startsWith("Cognome") || campo.startsWith("Denominazione")
+                        ? " (Nome in alfabeto non latino: inserire a mano la forma in caratteri latini)"
+                        : " (testo in alfabeto non latino: inserire a mano la forma in caratteri latini)";
+            }
+            adattamenti.add(voce);
+        }
+        return esc(t.testo());
     }
 
     /** Identificativo per il nome file e IdTrasmittente: partita IVA, altrimenti codice fiscale. */

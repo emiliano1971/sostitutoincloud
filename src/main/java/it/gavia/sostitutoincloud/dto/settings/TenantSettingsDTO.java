@@ -48,8 +48,13 @@ public class TenantSettingsDTO {
 
     // Policy documentali
     private Boolean sdiAutoSend;
-    /** false = trasmissione SDI disabilitata (migration 039); sdiAutoSend viene ignorato. */
+    /** false = invii SDI disabilitati (migration 039); sdiAutoSend viene ignorato. Non blocca la lettura delle risposte. */
     private Boolean sdiAbilitato;
+    /** Verifica automatica delle risposte SDI (migration 046): solo lettura, la modifica il super_admin. */
+    private Boolean sdiRisposteAuto;
+    private Integer sdiRisposteIntervalloMin;
+    /** Ultima verifica delle risposte (job o pulsante); assente se mai eseguita. */
+    private SdiRisposteEsecuzioneDTO sdiRisposteUltima;
     private Boolean derogaRicevutaEnabled;
     private Boolean numerazioneAutomatica;
 
