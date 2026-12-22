@@ -1,6 +1,7 @@
 package it.gavia.sostitutoincloud.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import lombok.ToString;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
@@ -26,6 +27,7 @@ public class Utente {
      * Per verificare la password corrente usare UtenteDAO.findPasswordHashById().
      */
     @JsonIgnore
+    @ToString.Exclude
     private String passwordHash;
     private String ruolo;
     private Boolean attivo;
@@ -40,6 +42,7 @@ public class Utente {
      * non autenticato — senza questo il token sarebbe leggibile da chiunque.
      */
     @JsonIgnore
+    @ToString.Exclude
     private String resetToken;
 
     @JsonIgnore

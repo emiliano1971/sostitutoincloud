@@ -40,6 +40,14 @@
     </Appenders>
 
     <Loggers>
+        <!--
+            Logger che scriverebbero valori sensibili: fissi a INFO in tutti i profili, anche a DEBUG.
+            - mvc.method.annotation: a DEBUG scrive il toString() dei body letti e scritti
+              (password del login, JWT della risposta, codici fiscali, IBAN).
+            - StatementCreatorUtils: a TRACE scrive i valori dei parametri SQL.
+        -->
+        <Logger name="org.springframework.web.servlet.mvc.method.annotation" level="INFO"/>
+        <Logger name="org.springframework.jdbc.core.StatementCreatorUtils" level="INFO"/>
         <Root level="${logLevel}">
             <AppenderRef ref="FileAppender"/>
             <AppenderRef ref="ConsoleAppender"/>

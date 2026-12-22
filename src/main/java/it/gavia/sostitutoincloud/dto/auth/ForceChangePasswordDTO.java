@@ -3,6 +3,7 @@ package it.gavia.sostitutoincloud.dto.auth;
 import lombok.AllArgsConstructor;
 import lombok.Data;
 import lombok.NoArgsConstructor;
+import lombok.ToString;
 
 /**
  * Cambio password al primo accesso: non c'è currentPassword perché l'utente non
@@ -13,5 +14,6 @@ import lombok.NoArgsConstructor;
 @NoArgsConstructor
 @AllArgsConstructor
 public class ForceChangePasswordDTO {
+    @ToString.Exclude
     private String newPassword;
 }

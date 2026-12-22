@@ -4,6 +4,7 @@ import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
+import lombok.ToString;
 
 /**
  * Cambio password per utente già autenticato.
@@ -16,8 +17,10 @@ import lombok.NoArgsConstructor;
 public class ChangePasswordDTO {
 
     /** Obbligatorio. */
+    @ToString.Exclude
     private String currentPassword;
 
     /** Obbligatorio — minimo 8 caratteri. */
+    @ToString.Exclude
     private String newPassword;
 }

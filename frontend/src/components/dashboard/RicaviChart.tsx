@@ -19,9 +19,13 @@ const CRITERIO: Record<Vista, string> = {
     + 'servizi PM dallo split, con le stesse regole della fattura PM.',
 };
 
-/** Serie del grafico: ordine e colori invariati rispetto al grafico precedente. */
-const SERIE: { key: keyof SerieRicavi; nome: string; colore: string }[] = [
-  { key: 'provvigionePmImponibile', nome: 'Provvigione PM (imponibile)', colore: 'hsl(var(--primary))' },
+/**
+ * Le quattro serie, nell'unico ordine usato ovunque: barre, legenda, tooltip e gruppi di colonne
+ * della tabella di confronto. Colori invariati rispetto al grafico precedente. iva = sotto il
+ * valore della tabella compare anche l'IVA della provvigione.
+ */
+const SERIE: { key: keyof SerieRicavi; nome: string; colore: string; iva?: boolean }[] = [
+  { key: 'provvigionePmImponibile', nome: 'Provvigione PM (imponibile)', colore: 'hsl(var(--primary))', iva: true },
   { key: 'ricaviOw', nome: 'Ricavi OW (canone)', colore: 'hsl(var(--success))' },
   { key: 'commissioniOta', nome: 'Commissioni OTA (imponibile)', colore: 'hsl(var(--warning))' },
   { key: 'ritenute', nome: 'Ritenute', colore: 'hsl(var(--destructive))' },
@@ -113,12 +117,7 @@ function TabellaConfronto({ mesi, vista, onApri }: {
   vista: Vista;
   onApri: (url: string) => void;
 }) {
-  const colonne: { campo: keyof SerieRicavi; titolo: string; iva?: boolean }[] = [
-    { campo: 'ricaviOw', titolo: 'Ricavi OW (canone)' },
-    { campo: 'ritenute', titolo: 'Ritenute' },
-    { campo: 'provvigionePmImponibile', titolo: 'Provvigione PM (imponibile)', iva: true },
-    { campo: 'commissioniOta', titolo: 'Commissioni OTA (imponibile)' },
-  ];
+  // Gruppi delle quattro serie nello stesso ordine e con le stesse etichette del grafico (SERIE)
   return (
     <div className="overflow-x-auto rounded-md border">
       <table className="w-full text-xs">
@@ -126,13 +125,13 @@ function TabellaConfronto({ mesi, vista, onApri }: {
         <thead className="bg-muted/50 text-muted-foreground">
           <tr>
             <th rowSpan={2} className="px-2 py-1.5 text-left font-medium">Mese</th>
-            {colonne.map(c => (
-              <th key={c.campo} colSpan={3} className="px-2 py-1.5 text-center font-medium border-l">{c.titolo}</th>
+            {SERIE.map(c => (
+              <th key={c.key} colSpan={3} className="px-2 py-1.5 text-center font-medium border-l">{c.nome}</th>
             ))}
           </tr>
           <tr>
-            {colonne.map(c => (
-              <FragmentIntestazione key={c.campo} />
+            {SERIE.map(c => (
+              <FragmentIntestazione key={c.key} />
             ))}
           </tr>
         </thead>
@@ -177,13 +176,13 @@ function TabellaConfronto({ mesi, vista, onApri }: {
                     {m.mese}
                   </button>
                 </td>
-                {colonne.map(c => <CelleSerie key={c.campo} m={m} campo={c.campo} iva={c.iva} />)}
+                {SERIE.map(c => <CelleSerie key={c.key} m={m} campo={c.key} iva={c.iva} />)}
               </tr>
               {/* Note del mese su una riga a tutta larghezza, sotto i valori */}
               {note.length > 0 && (
                 <tr className="bg-muted/20">
                   <td />
-                  <td colSpan={colonne.length * 3} className="px-2 pb-1.5 pt-0">
+                  <td colSpan={SERIE.length * 3} className="px-2 pb-1.5 pt-0">
                     <ul className="flex flex-wrap gap-x-4 gap-y-0.5 text-muted-foreground">
                       {note.map(n => (
                         <li key={n.testo} className="flex items-start gap-1">
@@ -200,7 +199,7 @@ function TabellaConfronto({ mesi, vista, onApri }: {
               </Fragment>
             );
           })}
-          <RigaTotali mesi={mesi} colonne={colonne} />
+          <RigaTotali mesi={mesi} />
         </tbody>
       </table>
     </div>
@@ -217,7 +216,7 @@ function FragmentIntestazione() {
   );
 }
 
-function RigaTotali({ mesi, colonne }: { mesi: RicaviMese[]; colonne: { campo: keyof SerieRicavi; iva?: boolean }[] }) {
+function RigaTotali({ mesi }: { mesi: RicaviMese[] }) {
   const somma = (vista: 'documenti' | 'prenotazioni' | 'differenza', campo: keyof SerieRicavi) =>
     Math.round(mesi.reduce((acc, m) => acc + m[vista][campo], 0) * 100) / 100;
   const totale: RicaviMese = {
@@ -236,7 +235,7 @@ function RigaTotali({ mesi, colonne }: { mesi: RicaviMese[]; colonne: { campo: k
   return (
     <tr className="border-t-2 bg-muted/30 font-semibold">
       <td className="px-2 py-1.5">Totale periodo</td>
-      {colonne.map(c => <CelleSerie key={c.campo} m={totale} campo={c.campo} iva={c.iva} />)}
+      {SERIE.map(c => <CelleSerie key={c.key} m={totale} campo={c.key} iva={c.iva} />)}
     </tr>
   );
 }
