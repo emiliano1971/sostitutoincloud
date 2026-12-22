@@ -184,6 +184,17 @@ public class BookingService {
         if (filter.getDataTo() != null) {
             stream = stream.filter(b -> b.getCheckinDate() != null && !b.getCheckinDate().isAfter(filter.getDataTo()));
         }
+        // Senza ricevuta / senza fattura: stessa regola della tabella del grafico ricavi
+        Set<String> filtroDocumenti = RegolaSenzaDocumento.valori(filter.getDocumenti());
+        if (!filtroDocumenti.isEmpty()) {
+            stream = stream.filter(b -> {
+                List<FiscalDocument> docs = docsByBooking.getOrDefault(b.getId(), List.of());
+                return RegolaSenzaDocumento.corrisponde(filtroDocumenti,
+                        statoCodiceDa(b.getFkStatoPrenotazioneId(), maps.statiPrenotazioneById),
+                        documentoAttivo(docs, "ricevuta", maps).isPresent(),
+                        documentoAttivo(docs, "fattura", maps).isPresent());
+            });
+        }
 
         // Ricerca sui campi mostrati in lista (nomi risolti): dopo il mapping in DTO
         List<BookingListDTO> tutti = stream

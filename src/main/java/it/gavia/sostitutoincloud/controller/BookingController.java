@@ -111,12 +111,14 @@ public class BookingController {
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate dataTo,
             @RequestParam(required = false) Integer propertyId,
             @RequestParam(required = false) Integer ownerId,
+            @RequestParam(required = false) String documenti,
             @RequestParam(required = false) String sort,
             @RequestParam(required = false) String dir,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "0") int size) {
         Integer tenantId = SecurityUtils.getCurrentTenantId();
         BookingFilterDTO filter = BookingFilterDTO.builder()
+                .documenti(documenti)
                 .status(stato)
                 .channel(channel)
                 .q(search)

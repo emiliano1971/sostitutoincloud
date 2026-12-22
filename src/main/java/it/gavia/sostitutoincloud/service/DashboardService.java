@@ -1,7 +1,6 @@
 package it.gavia.sostitutoincloud.service;
 
 import it.gavia.sostitutoincloud.dao.BookingDAO;
-import it.gavia.sostitutoincloud.dao.BookingSplitEconomicoDAO;
 import it.gavia.sostitutoincloud.dao.F24RecordDAO;
 import it.gavia.sostitutoincloud.dao.FiscalDocumentDAO;
 import it.gavia.sostitutoincloud.dao.SdiEsitoDAO;
@@ -10,7 +9,6 @@ import it.gavia.sostitutoincloud.dao.StatoDocumentoDAO;
 import it.gavia.sostitutoincloud.dao.StatoPrenotazioneDAO;
 import it.gavia.sostitutoincloud.dao.TipoDocumentoDAO;
 import it.gavia.sostitutoincloud.dto.dashboard.DashboardDTO;
-import it.gavia.sostitutoincloud.dto.dashboard.MensileDTO;
 import it.gavia.sostitutoincloud.dto.dashboard.SdiRiepilogoDTO;
 import it.gavia.sostitutoincloud.model.Booking;
 import it.gavia.sostitutoincloud.model.F24Record;
@@ -27,11 +25,8 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.time.YearMonth;
-import java.time.format.DateTimeFormatter;
-import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -50,7 +45,6 @@ public class DashboardService {
     private final SettlementDAO settlementDAO;
     private final StatoPrenotazioneDAO statoPrenotazioneDAO;
     private final StatoDocumentoDAO statoDocumentoDAO;
-    private final BookingSplitEconomicoDAO splitEconomicoDAO;
     private final TipoDocumentoDAO tipoDocumentoDAO;
     private final SdiXmlService sdiXmlService;
     private final SdiEsitoDAO sdiEsitoDAO;
@@ -67,7 +61,6 @@ public class DashboardService {
                             SettlementDAO settlementDAO,
                             StatoPrenotazioneDAO statoPrenotazioneDAO,
                             StatoDocumentoDAO statoDocumentoDAO,
-                            BookingSplitEconomicoDAO splitEconomicoDAO,
                             TipoDocumentoDAO tipoDocumentoDAO,
                             SdiXmlService sdiXmlService,
                             SdiEsitoDAO sdiEsitoDAO,
@@ -76,7 +69,6 @@ public class DashboardService {
         this.sdiRispostaService = sdiRispostaService;
         this.tipoDocumentoDAO = tipoDocumentoDAO;
         this.sdiXmlService = sdiXmlService;
-        this.splitEconomicoDAO = splitEconomicoDAO;
         this.bookingDAO = bookingDAO;
         this.fiscalDocumentDAO = fiscalDocumentDAO;
         this.f24RecordDAO = f24RecordDAO;
@@ -184,8 +176,8 @@ public class DashboardService {
         YearMonth currentMonth = YearMonth.now();
         YearMonth prevMonth = currentMonth.minusMonths(1);
 
-        // Ricavi e grafico: escluse le prenotazioni stornate (NDC) e cancellate, come la
-        // provvigione PM (query separata sullo split)
+        // Totali ricavi del mese corrente e precedente: per check-in, lordo, escluse le
+        // prenotazioni stornate (NDC) e cancellate. Il grafico è in DashboardRicaviService.
         Set<Integer> statiNonRicaviIds = Stream.of("stornata", "cancelled")
                 .map(statoPrenotazioneMap::get)
                 .filter(Objects::nonNull)
@@ -206,42 +198,6 @@ public class DashboardService {
                 .filter(Objects::nonNull)
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
 
-        DateTimeFormatter monthFormatter = DateTimeFormatter.ofPattern("MMM yyyy", Locale.ITALIAN);
-        DateTimeFormatter keyFormatter = DateTimeFormatter.ofPattern("yyyy-MM");
-        // Provvigione PM imponibile dallo split, escluse stornate/cancellate: una query per i 12 mesi
-        Map<YearMonth, BigDecimal> provvigioniPm = splitEconomicoDAO.sumProvvigionePmPerMese(
-                tenantId, currentMonth.minusMonths(11), currentMonth.plusMonths(1));
-        List<MensileDTO> ricaviUltimi12Mesi = new ArrayList<>();
-        for (int i = 11; i >= 0; i--) {
-            YearMonth month = currentMonth.minusMonths(i);
-            List<Booking> monthBookings = bookingsRicavi.stream()
-                    .filter(b -> YearMonth.from(b.getCheckinDate()).equals(month))
-                    .collect(Collectors.toList());
-
-            String meseLabel = month.format(monthFormatter);
-            meseLabel = meseLabel.substring(0, 1).toUpperCase() + meseLabel.substring(1);
-
-            BigDecimal ricaviPm = provvigioniPm.getOrDefault(month, BigDecimal.ZERO);
-            BigDecimal ricaviOw = monthBookings.stream()
-                    .map(Booking::getOwnerNetAmount).filter(Objects::nonNull)
-                    .reduce(BigDecimal.ZERO, BigDecimal::add);
-            BigDecimal commissioni = monthBookings.stream()
-                    .map(Booking::getOtaCommissionAmount).filter(Objects::nonNull)
-                    .reduce(BigDecimal.ZERO, BigDecimal::add);
-            BigDecimal ritenute = monthBookings.stream()
-                    .map(Booking::getWithholdingAmount).filter(Objects::nonNull)
-                    .reduce(BigDecimal.ZERO, BigDecimal::add);
-
-            ricaviUltimi12Mesi.add(MensileDTO.builder()
-                    .mese(meseLabel)
-                    .meseKey(month.format(keyFormatter))
-                    .ricaviPm(ricaviPm)
-                    .ricaviOw(ricaviOw)
-                    .commissioni(commissioni)
-                    .ritenute(ritenute)
-                    .build());
-        }
-
         return DashboardDTO.builder()
                 .bookingsDaCompletare(daCompletare)
                 .bookingsInPenale(inPenale)
@@ -252,7 +208,6 @@ public class DashboardService {
                 .liquidazioniPending(liquidazioniPending)
                 .ricaviMeseCorrente(ricaviMeseCorrente)
                 .ricaviMesePrecedente(ricaviMesePrecedente)
-                .ricaviUltimi12Mesi(ricaviUltimi12Mesi)
                 .sdi(conRiepilogoSdi ? riepilogoSdi(tenantId, allDocs, oggi) : null)
                 .build();
     }

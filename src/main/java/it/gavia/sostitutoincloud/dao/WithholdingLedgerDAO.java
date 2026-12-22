@@ -2,6 +2,7 @@ package it.gavia.sostitutoincloud.dao;
 
 import it.gavia.sostitutoincloud.dao.mapper.WithholdingLedgerRowMapper;
 import it.gavia.sostitutoincloud.dto.fiscal.WithholdingLedgerDTO;
+import it.gavia.sostitutoincloud.model.RitenuteMese;
 import it.gavia.sostitutoincloud.model.WithholdingLedger;
 import lombok.extern.log4j.Log4j2;
 import org.springframework.core.io.ClassPathResource;
@@ -17,6 +18,7 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.sql.PreparedStatement;
 import java.time.LocalDate;
+import java.time.YearMonth;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -107,6 +109,20 @@ public class WithholdingLedgerDAO {
         List<WithholdingLedgerDTO> result = jdbcTemplate.query(sql, DETTAGLIO_MAPPER, tenantId, anno, mese);
         log.debug("WithholdingLedgerDAO.findRighePeriodo() - tenantId={} periodo={}/{} righe={}",
                 tenantId, mese, anno, result.size());
+        return result;
+    }
+
+    /**
+     * Ritenute per periodo di competenza nei mesi [da, a) (grafico ricavi della dashboard).
+     * Query esternalizzata in sql/withholding_ledger/ritenute_per_mese.sql.
+     */
+    public List<RitenuteMese> sumRitenutePerMese(Integer tenantId, YearMonth da, YearMonth a) {
+        List<RitenuteMese> result = jdbcTemplate.query(loadSql("sql/withholding_ledger/ritenute_per_mese.sql"),
+                (rs, i) -> new RitenuteMese(YearMonth.from(rs.getObject("mese", LocalDate.class)),
+                        rs.getBigDecimal("ritenute"), rs.getBigDecimal("ritenute_ricevute_annullate"),
+                        rs.getInt("ricevute_annullate")),
+                tenantId, da.atDay(1), a.atDay(1));
+        log.debug("WithholdingLedgerDAO.sumRitenutePerMese() - tenantId={} {}..{} mesi={}", tenantId, da, a, result.size());
         return result;
     }
 

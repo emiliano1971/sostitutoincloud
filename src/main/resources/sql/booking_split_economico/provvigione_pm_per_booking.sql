@@ -1,5 +1,5 @@
 -- Provvigione PM imponibile (voce 'commissione_pm' dello split) per prenotazione.
--- Escluse le prenotazioni stornate e cancellate (come provvigione_pm_per_mese.sql, dashboard).
+-- Escluse le prenotazioni stornate e cancellate (come voci_per_mese_checkin.sql, grafico ricavi della dashboard).
 -- Usata dalla lista prenotazioni (colonna "Netto PM") sui soli booking della pagina.
 -- Parametri: fk_tenant_id, array degli id booking
 SELECT

@@ -2,6 +2,7 @@ package it.gavia.sostitutoincloud.dao;
 
 import it.gavia.sostitutoincloud.dao.mapper.BookingSplitEconomicoRowMapper;
 import it.gavia.sostitutoincloud.model.BookingSplitEconomico;
+import it.gavia.sostitutoincloud.model.RicaviVoceMese;
 import lombok.extern.log4j.Log4j2;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -164,17 +165,20 @@ public class BookingSplitEconomicoDAO {
     }
 
     /**
-     * Provvigione PM imponibile (voce commissione_pm) per mese di check-in nell'intervallo
-     * [from, to), escluse le prenotazioni stornate e cancellate. Mesi senza righe assenti.
+     * Voci in fattura PM per mese di check-in nell'intervallo [da, a), per tipo voce, escluse le
+     * prenotazioni stornate e cancellate (grafico ricavi della dashboard, vista "Prenotazioni").
+     * Imponibile e IVA con le regole della fattura PM: con {@code forfettario} IVA 0.
      */
-    public Map<YearMonth, BigDecimal> sumProvvigionePmPerMese(Integer tenantId, YearMonth from, YearMonth to) {
-        String sql = loadSql("sql/booking_split_economico/provvigione_pm_per_mese.sql");
-        Map<YearMonth, BigDecimal> result = new LinkedHashMap<>();
-        jdbcTemplate.query(sql, rs -> {
-            result.put(YearMonth.from(rs.getObject("mese", LocalDate.class)), rs.getBigDecimal("provvigione_pm"));
-        }, tenantId, from.atDay(1), to.atDay(1));
-        log.debug("BookingSplitEconomicoDAO.sumProvvigionePmPerMese() - tenantId={} {}..{} mesi={}",
-                tenantId, from, to, result.size());
+    public List<RicaviVoceMese> findVociPerMeseCheckin(Integer tenantId, LocalDate da, LocalDate a,
+                                                       boolean forfettario) {
+        List<RicaviVoceMese> result = jdbcTemplate.query(
+                loadSql("sql/booking_split_economico/voci_per_mese_checkin.sql"),
+                (rs, i) -> new RicaviVoceMese(null, YearMonth.from(rs.getObject("mese", LocalDate.class)), null,
+                        rs.getString("tipo_voce"), rs.getBoolean("fuori_campo"),
+                        rs.getBigDecimal("imponibile"), rs.getBigDecimal("iva")),
+                forfettario, forfettario, tenantId, da, a);
+        log.debug("BookingSplitEconomicoDAO.findVociPerMeseCheckin() - tenantId={} {}..{} forfettario={} righe={}",
+                tenantId, da, a, forfettario, result.size());
         return result;
     }
 

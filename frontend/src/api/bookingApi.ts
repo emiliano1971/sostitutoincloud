@@ -260,6 +260,8 @@ export async function getBookings(params: {
   dataTo?: string;
   propertyId?: number;
   ownerId?: number;
+  /** 'senza_ricevuta' | 'senza_fattura', anche insieme separati da virgola (basta che ne manchi uno) */
+  documenti?: string;
   sort?: string;
   dir?: 'asc' | 'desc';
   page?: number;

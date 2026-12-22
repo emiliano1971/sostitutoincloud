@@ -2,6 +2,7 @@ package it.gavia.sostitutoincloud.dao;
 
 import it.gavia.sostitutoincloud.dao.mapper.FiscalDocumentRowMapper;
 import it.gavia.sostitutoincloud.model.FiscalDocument;
+import it.gavia.sostitutoincloud.model.RicaviVoceMese;
 import lombok.extern.log4j.Log4j2;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -14,8 +15,11 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.sql.PreparedStatement;
+import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.time.YearMonth;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -67,6 +71,48 @@ public class FiscalDocumentDAO {
     public List<FiscalDocument> findByBookingId(Integer bookingId) {
         log.debug("FiscalDocumentDAO.findByBookingId() - bookingId={}", bookingId);
         return jdbcTemplate.query(SELECT_ALL + " WHERE fk_booking_id = ? ORDER BY created_at DESC", fiscalDocumentRowMapper, bookingId);
+    }
+
+    // ── grafico ricavi della dashboard, vista "Documenti emessi" ───────────────
+
+    /** Canone delle ricevute non annullate per mese di emissione, nell'intervallo [da, a). */
+    public Map<YearMonth, BigDecimal> sumRicevutePerMese(Integer tenantId, LocalDate da, LocalDate a) {
+        Map<YearMonth, BigDecimal> result = new LinkedHashMap<>();
+        jdbcTemplate.query(loadSql("sql/fiscal_document/ricevute_per_mese.sql"),
+                rs -> {
+                    result.put(YearMonth.from(rs.getObject("mese", LocalDate.class)), rs.getBigDecimal("canone"));
+                }, tenantId, da, a);
+        log.debug("FiscalDocumentDAO.sumRicevutePerMese() - tenantId={} {}..{} mesi={}", tenantId, da, a, result.size());
+        return result;
+    }
+
+    /** Voci delle fatture PM non annullate per mese di emissione, nell'intervallo [da, a). */
+    public List<RicaviVoceMese> findVociFatturePerMese(Integer tenantId, LocalDate da, LocalDate a) {
+        List<RicaviVoceMese> result = jdbcTemplate.query(loadSql("sql/fiscal_document/voci_fatture_per_mese.sql"),
+                (rs, i) -> voceMese(rs), tenantId, da, a);
+        log.debug("FiscalDocumentDAO.findVociFatturePerMese() - tenantId={} {}..{} righe={}", tenantId, da, a, result.size());
+        return result;
+    }
+
+    /** Righe delle NDC non annullate (importi negativi) per mese di emissione, nell'intervallo [da, a). */
+    public List<RicaviVoceMese> findVociNdcPerMese(Integer tenantId, LocalDate da, LocalDate a) {
+        List<RicaviVoceMese> result = jdbcTemplate.query(loadSql("sql/fiscal_document/voci_ndc_per_mese.sql"),
+                (rs, i) -> voceMese(rs), tenantId, da, a);
+        log.debug("FiscalDocumentDAO.findVociNdcPerMese() - tenantId={} {}..{} righe={}", tenantId, da, a, result.size());
+        return result;
+    }
+
+    /** Anni di emissione dei documenti del tenant (annullati compresi), dal più recente. */
+    public List<Integer> findAnniEmissione(Integer tenantId) {
+        return jdbcTemplate.queryForList(
+                "SELECT DISTINCT EXTRACT(YEAR FROM issue_date)::int AS anno FROM fiscal_document "
+                        + "WHERE fk_tenant_id = ? ORDER BY anno DESC", Integer.class, tenantId);
+    }
+
+    private static RicaviVoceMese voceMese(java.sql.ResultSet rs) throws java.sql.SQLException {
+        return new RicaviVoceMese(rs.getInt("doc_id"), YearMonth.from(rs.getObject("mese", LocalDate.class)),
+                rs.getBigDecimal("doc_imponibile"), rs.getString("tipo_voce"), rs.getBoolean("fuori_campo"),
+                rs.getBigDecimal("imponibile"), rs.getBigDecimal("iva"));
     }
 
     /** Ricevuta di riferimento di una prenotazione: id e numero documento. */

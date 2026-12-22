@@ -8,7 +8,7 @@ import {
 } from 'lucide-react';
 import { getDashboard, type DashboardDTO, type SdiKoDTO, type SdiRiepilogoDTO } from '@/api/dashboardApi';
 import { cn } from '@/lib/utils';
-import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend } from 'recharts';
+import RicaviChart from '@/components/dashboard/RicaviChart';
 import { useNavigate } from 'react-router-dom';
 
 /** Card KPI della dashboard. */
@@ -192,7 +192,8 @@ const TenantDashboard = () => {
 
   const kpis: Kpi[] = dashboard ? [
     { label: 'Prenotazioni da Completare', value: dashboard.bookingsDaCompletare, icon: CalendarDays, color: 'text-primary' },
-    { label: 'Ricavi Mese Corrente', value: fmt(dashboard.ricaviMeseCorrente), icon: TrendingUp, color: 'text-success' },
+    { label: 'Ricavi Mese Corrente', value: fmt(dashboard.ricaviMeseCorrente), icon: TrendingUp, color: 'text-success',
+      hint: 'Per mese di check-in, importo lordo delle prenotazioni' },
     { label: 'Prenotazioni da fatturare', value: dashboard.prenotazioniDaFatturare, icon: FileText, color: 'text-warning',
       hint: 'Check-out passato, senza fattura PM (anche con ricevuta già emessa)', href: '/bookings?stati=da_fatturare' },
     // SDI disabilitato per il tenant: card a 0, senza link, con il motivo al posto del suggerimento
@@ -356,32 +357,8 @@ const TenantDashboard = () => {
             </div>
           )}
 
-          {/* Revenue Chart */}
-          <Card>
-            <CardHeader>
-              <CardTitle className="text-base">Ricavi ultimi 12 mesi</CardTitle>
-              <p className="text-xs text-muted-foreground">
-                Per mese di check-in. Provvigione PM netta (imponibile, escluse prenotazioni stornate).
-              </p>
-            </CardHeader>
-            <CardContent>
-              <div className="h-[300px]">
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={dashboard?.ricaviUltimi12Mesi ?? []}>
-                    <CartesianGrid strokeDasharray="3 3" className="stroke-border" />
-                    <XAxis dataKey="mese" className="text-xs" tick={{ fill: 'hsl(var(--muted-foreground))' }} />
-                    <YAxis className="text-xs" tick={{ fill: 'hsl(var(--muted-foreground))' }} tickFormatter={v => `€${(v / 1000).toFixed(0)}k`} />
-                    <Tooltip formatter={(v: number) => `€${v.toLocaleString('it-IT')}`} />
-                    <Legend />
-                    <Bar dataKey="ricaviPm" name="Provvigione PM" fill="hsl(var(--primary))" radius={[4, 4, 0, 0]} />
-                    <Bar dataKey="ricaviOw" name="Ricavi OW" fill="hsl(var(--success))" radius={[4, 4, 0, 0]} />
-                    <Bar dataKey="commissioni" name="Commissioni" fill="hsl(var(--warning))" radius={[4, 4, 0, 0]} />
-                    <Bar dataKey="ritenute" name="Ritenute" fill="hsl(var(--destructive))" radius={[4, 4, 0, 0]} />
-                  </BarChart>
-                </ResponsiveContainer>
-              </div>
-            </CardContent>
-          </Card>
+          {/* Grafico ricavi: due viste (documenti emessi / prenotazioni per check-in) e tabella di confronto */}
+          <RicaviChart />
 
           {/* Quick actions */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">

@@ -23,6 +23,9 @@ public class BookingFilterDTO {
     private LocalDate dataTo;
     private Integer propertyId;
     private Integer ownerId;
-    private String sort;            // campo di BookingListDTO; default checkinDate
+    // senza_ricevuta | senza_fattura, anche insieme separati da virgola (basta che ne manchi
+    // uno): prenotazioni non stornate né cancellate senza il documento attivo (RegolaSenzaDocumento)
+    private String documenti;
+    private String sort;           // campo di BookingListDTO; default checkinDate
     private String dir;             // asc | desc (default desc)
 }

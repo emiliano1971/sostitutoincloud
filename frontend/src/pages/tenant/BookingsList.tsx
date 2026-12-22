@@ -36,6 +36,17 @@ const FILTRI_SPECIALI: Record<string, string> = {
   da_fatturare: 'Da fatturare',
 };
 
+/** Etichetta del chip ?documenti= (senza_ricevuta, senza_fattura o entrambi). */
+function etichettaDocumenti(valore: string): string {
+  const v = new Set(valore.split(',').map(s => s.trim()));
+  const ric = v.has('senza_ricevuta');
+  const fat = v.has('senza_fattura');
+  if (ric && fat) return 'Senza ricevuta o fattura';
+  if (ric) return 'Senza ricevuta';
+  if (fat) return 'Senza fattura PM';
+  return 'Filtro documenti';
+}
+
 // Data locale in formato yyyy-MM-dd. NON usare .toISOString(): converte in UTC e
 // nelle ore notturne (Europe/Rome = UTC+1/+2) restituirebbe il giorno precedente.
 const toLocalISO = (d: Date): string => {
@@ -97,6 +108,9 @@ const BookingsList = () => {
   const dateFrom = searchParams.get('dateFrom') ?? '';
   const dateTo = searchParams.get('dateTo') ?? '';
   const datePreset = searchParams.get('preset') ?? '';
+  // Prenotazioni senza ricevuta / fattura (?documenti=, dalla tabella del grafico ricavi della
+  // dashboard): stornate e cancellate escluse, stessa regola del conteggio lato server
+  const documentiFilter = searchParams.get('documenti') ?? '';
   const [qInput, setQInput] = useState(searchParams.get('q') ?? '');
   // Input date locali: scrivere l'URL a ogni keystroke rimonterebbe il valore
   // mentre l'utente digita l'anno a mano, azzerando il campo. L'URL si aggiorna onBlur.
@@ -162,7 +176,7 @@ const BookingsList = () => {
   // di un filtro si riparte da pagina 0: se si è su un'altra pagina si azzera e il caricamento
   // parte dal render successivo, senza una richiesta inutile sulla pagina vecchia.
   const statiParam = [...statiSelezionati].sort().join(',');
-  const filterKey = JSON.stringify([search, channelFilter, statiParam, dateFrom, dateTo]);
+  const filterKey = JSON.stringify([search, channelFilter, statiParam, dateFrom, dateTo, documentiFilter]);
   const prevFilterKey = useRef(filterKey);
   useEffect(() => {
     if (prevFilterKey.current !== filterKey) {
@@ -178,6 +192,7 @@ const BookingsList = () => {
       search: search || undefined,
       dataFrom: dateFrom || undefined,
       dataTo: dateTo || undefined,
+      documenti: documentiFilter || undefined,
       page,
       size: 0,   // dimensione pagina del tenant
     })
@@ -517,9 +532,18 @@ const BookingsList = () => {
             </div>
           </div>
 
-          {/* Badge degli stati selezionati con X per rimozione singola */}
-          {statiSelezionati.size > 0 && (
+          {/* Badge degli stati selezionati con X per rimozione singola; chip del filtro documenti */}
+          {(statiSelezionati.size > 0 || documentiFilter) && (
             <div className="flex flex-wrap items-center gap-2 mt-3 pt-3 border-t">
+              {documentiFilter && (
+                <Badge variant="outline" className="bg-warning/10 text-warning gap-1">
+                  {etichettaDocumenti(documentiFilter)}
+                  <button type="button" aria-label="Rimuovi filtro documenti"
+                    onClick={() => updateFilter('documenti', null)} className="ml-0.5 hover:opacity-70">
+                    <X className="h-3 w-3" />
+                  </button>
+                </Badge>
+              )}
               {[...statiSelezionati].map(codice => {
                 const label = FILTRI_SPECIALI[codice] ?? getStatusLabel(codice);
                 const cls = codice === 'da_completare' ? 'bg-muted text-muted-foreground'

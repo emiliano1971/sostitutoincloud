@@ -26,7 +26,6 @@ public class DashboardDTO {
     private Integer liquidazioniPending;
     private BigDecimal ricaviMeseCorrente;
     private BigDecimal ricaviMesePrecedente;
-    private List<MensileDTO> ricaviUltimi12Mesi;
     /** Card "Fatturazione elettronica": solo per TENANT_ADMIN, altrimenti null (assente nel JSON). */
     private SdiRiepilogoDTO sdi;
 }

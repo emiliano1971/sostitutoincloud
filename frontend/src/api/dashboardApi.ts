@@ -58,13 +58,66 @@ export interface DashboardDTO {
   sdiAbilitato?: boolean;
   f24DaGenerare: number;
   liquidazioniPending: number;
+  /** Per mese di check-in, importo lordo delle prenotazioni (stornate e cancellate escluse). */
   ricaviMeseCorrente: number;
   ricaviMesePrecedente: number;
-  ricaviUltimi12Mesi: MensileDTO[];
   /** Assente per i ruoli diversi da tenant_admin. */
   sdi?: SdiRiepilogoDTO;
 }
 
 export async function getDashboard(): Promise<DashboardDTO> {
   return get<DashboardDTO>('/dashboard');
+}
+
+/** Serie del grafico ricavi in un mese: importi dei servizi PM imponibili, IVA della provvigione a parte. */
+export interface SerieRicavi {
+  ricaviOw: number;
+  ritenute: number;
+  provvigionePmImponibile: number;
+  /** 0 per il regime forfettario. */
+  provvigionePmIva: number;
+  commissioniOta: number;
+  /** Pulizie e cambio biancheria. */
+  pulizie: number;
+  /** Extra, bollo fuori campo e altre voci in fattura PM. */
+  altriRiaddebiti: number;
+}
+
+export interface RicaviMese {
+  /** "2026-11" */
+  meseKey: string;
+  /** "Nov 2026" */
+  mese: string;
+  /** Per mese di emissione del documento (ritenute dal registro, come F24 e liquidazioni). */
+  documenti: SerieRicavi;
+  /** Per mese di check-in. */
+  prenotazioni: SerieRicavi;
+  /** documenti − prenotazioni */
+  differenza: SerieRicavi;
+  prenotazioniSenzaRicevuta: number;
+  prenotazioniSenzaFattura: number;
+  /** Prenotazioni a cui manca almeno uno dei due documenti. */
+  prenotazioniSenzaDocumento: number;
+  /** Righe di nota di credito senza voce (imponibile negativo). */
+  rettificheNdc: number;
+  /** Ritenute di ricevute annullate rimaste nel registro (e nell'F24). */
+  ritenuteRicevuteAnnullate: number;
+  ricevuteAnnullateConRitenuta: number;
+  /** Fatture PM / NDC la cui somma delle voci non coincide con l'imponibile del documento. */
+  documentiNonQuadrati: number;
+  differenzaQuadratura: number;
+}
+
+export interface Ricavi {
+  /** '12m' oppure l'anno, es. '2026' */
+  periodo: string;
+  da: string;
+  a: string;
+  anniDisponibili: number[];
+  forfettario: boolean;
+  mesi: RicaviMese[];
+}
+
+export async function getRicavi(periodo: string): Promise<Ricavi> {
+  return get<Ricavi>(`/dashboard/ricavi?periodo=${encodeURIComponent(periodo)}`);
 }
