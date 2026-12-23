@@ -888,7 +888,7 @@ const DocumentsList = () => {
                             </Tooltip>
                           )}
                         </span>
-                        {d.fkBookingId && d.externalBookingId && (
+                        {d.fkBookingId != null && d.externalBookingId && (
                           <button
                             type="button"
                             onClick={e => { e.stopPropagation(); navigate(`/bookings/${d.fkBookingId}`); }}

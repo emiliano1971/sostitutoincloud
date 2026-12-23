@@ -17,7 +17,9 @@ public class FiscalDocumentRowMapper implements RowMapper<FiscalDocument> {
         return FiscalDocument.builder()
                 .id(rs.getInt("id"))
                 .fkTenantId(rs.getInt("fk_tenant_id"))
-                .fkBookingId(rs.getInt("fk_booking_id"))
+                // getObject e non getInt: un documento senza prenotazione (es. autofattura) deve
+                // restare null; getInt darebbe 0 e farebbe passare i controlli "!= null"
+                .fkBookingId(rs.getObject("fk_booking_id", Integer.class))
                 .fkOwnerId(rs.getObject("fk_owner_id", Integer.class))
                 .fkTipoDocumentoId(rs.getInt("fk_tipo_documento_id"))
                 .fkSdiEsitoId(rs.getObject("fk_sdi_esito_id", Integer.class))

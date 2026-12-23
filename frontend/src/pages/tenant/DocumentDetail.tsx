@@ -204,7 +204,7 @@ const DocumentDetail = () => {
   };
 
   const handleApriNdc = async () => {
-    if (!doc?.fkBookingId) return;
+    if (doc?.fkBookingId == null) return;
     setIsAprendoNdc(true);
     try {
       const booking = await getBookingById(doc.fkBookingId);
@@ -546,7 +546,7 @@ const DocumentDetail = () => {
         <CardContent className="space-y-3 text-sm">
           <div className="flex justify-between">
             <span className="text-muted-foreground">Prenotazione</span>
-            {doc.fkBookingId ? (
+            {doc.fkBookingId != null ? (
               <button
                 type="button"
                 onClick={() => navigate(`/bookings/${doc.fkBookingId}`)}
@@ -563,7 +563,7 @@ const DocumentDetail = () => {
           <Separator />
           <div className="flex justify-between"><span className="text-muted-foreground flex items-center gap-1"><Calendar className="h-3.5 w-3.5" /> Check-in</span><span className="font-medium">{doc.checkinDate ?? 'N/D'}</span></div>
           <div className="flex justify-between"><span className="text-muted-foreground flex items-center gap-1"><Calendar className="h-3.5 w-3.5" /> Check-out</span><span className="font-medium">{doc.checkoutDate ?? 'N/D'}</span></div>
-          {doc.fkBookingId && (
+          {doc.fkBookingId != null && (
             <Button variant="outline" size="sm" className="gap-2 print:hidden" onClick={() => navigate(`/bookings/${doc.fkBookingId}`)}>
               <ExternalLink className="h-3.5 w-3.5" />
               Vai alla prenotazione
@@ -768,7 +768,7 @@ const DocumentDetail = () => {
                   <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
                   <span><span className="font-medium">Invio bloccato:</span> {doc.sdiBloccoMotivo}</span>
                 </div>
-                {doc.fkBookingId && (
+                {doc.fkBookingId != null && (
                   <Link to={`/bookings/${doc.fkBookingId}`} className="inline-block underline hover:no-underline">
                     Apri la prenotazione {doc.externalBookingId ?? ''}
                   </Link>
@@ -925,7 +925,7 @@ const DocumentDetail = () => {
         {puoEliminare && (
           <EliminaDocumento documentId={doc.id} onEliminato={handleEliminato} onErrore={handleErroreEliminazione} />
         )}
-        {isFatturaPm && doc.fkBookingId && !doc.statoStorno && !['rejected', 'error', 'draft'].includes(doc.statoDocumento) && (
+        {isFatturaPm && doc.fkBookingId != null && !doc.statoStorno && !['rejected', 'error', 'draft'].includes(doc.statoDocumento) && (
           <Button variant="outline" className="gap-2" onClick={handleApriNdc} disabled={isAprendoNdc}>
             {isAprendoNdc ? <Loader2 className="h-4 w-4 animate-spin" /> : <RotateCcw className="h-4 w-4" />}
             Emetti nota di credito
