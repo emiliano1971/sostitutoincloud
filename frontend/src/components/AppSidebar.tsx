@@ -20,6 +20,7 @@ import appLogo from '@/assets/logo-icon.png';
 const superAdminNav = [
   { title: 'Dashboard', url: '/admin', icon: LayoutDashboard },
   { title: 'Tenant', url: '/admin/tenants', icon: Building2 },
+  { title: 'Anagrafica OTA', url: '/admin/ota', icon: Globe },
   { title: 'Audit Log', url: '/admin/audit', icon: ScrollText },
 ];
 

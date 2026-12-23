@@ -12,6 +12,7 @@ import { Plus, Pencil, Globe, Loader2, AlertCircle } from 'lucide-react';
 import { get, post, put, patch } from '@/lib/apiClient';
 import { useToast } from '@/hooks/use-toast';
 import { getSettings } from '@/api/settingsApi';
+import { useAuth } from '@/contexts/AuthContext';
 
 interface CanaleOtaDTO {
   id: number;
@@ -27,6 +28,10 @@ interface CanaleOtaDTO {
 
 const OTARegistry = () => {
   const { toast } = useToast();
+  // Anagrafica globale, condivisa da tutti i tenant: la modifica solo il super_admin
+  // (SecurityConfig). Per i tenant la pagina è in sola lettura.
+  const { user } = useAuth();
+  const puoModificare = user?.role === 'super_admin';
   const [channels, setChannels] = useState<CanaleOtaDTO[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -47,10 +52,12 @@ const OTARegistry = () => {
   // Regime PM caricato a parte e non bloccante: se le impostazioni non sono leggibili
   // (es. permessi) il testo resta al 22%, il caso RF01.
   useEffect(() => {
+    // Il super_admin non ha impostazioni di tenant: resta il 22%
+    if (puoModificare) return;
     getSettings()
       .then(st => setIvaPmPct(st.regimeFiscalePm?.toUpperCase() === 'RF19' ? 0 : 22))
       .catch(() => { /* default 22% */ });
-  }, []);
+  }, [puoModificare]);
   const [formTaxCollection, setFormTaxCollection] = useState('contanti');
   const [formAttivo, setFormAttivo] = useState(true);
 
@@ -139,11 +146,17 @@ const OTARegistry = () => {
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-2xl font-bold">Anagrafica OTA</h1>
-          <p className="text-sm text-muted-foreground">Gestisci i canali OTA con le commissioni di default e le impostazioni sulla tassa di soggiorno.</p>
+          <p className="text-sm text-muted-foreground">
+            {puoModificare
+              ? 'Gestisci i canali OTA con le commissioni di default e le impostazioni sulla tassa di soggiorno. Valgono per tutti i tenant.'
+              : 'Canali OTA con le commissioni di default e le impostazioni sulla tassa di soggiorno. Sono gestiti dall\'amministratore della piattaforma: per una modifica contattalo.'}
+          </p>
         </div>
-        <Button size="sm" className="gap-2" onClick={openNew}>
-          <Plus className="h-4 w-4" /> Aggiungi OTA
-        </Button>
+        {puoModificare && (
+          <Button size="sm" className="gap-2" onClick={openNew}>
+            <Plus className="h-4 w-4" /> Aggiungi OTA
+          </Button>
+        )}
       </div>
 
       <Card>
@@ -205,16 +218,19 @@ const OTARegistry = () => {
                     <TableCell className="text-center">
                       <Badge
                         variant={ch.attivo ? 'default' : 'secondary'}
-                        className="cursor-pointer"
-                        onClick={() => handleToggleStatus(ch)}
+                        className={puoModificare ? 'cursor-pointer' : undefined}
+                        onClick={puoModificare ? () => handleToggleStatus(ch) : undefined}
                       >
                         {ch.attivo ? 'Attivo' : 'Inattivo'}
                       </Badge>
                     </TableCell>
                     <TableCell>
-                      <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => openEdit(ch)}>
-                        <Pencil className="h-3.5 w-3.5" />
-                      </Button>
+                      {puoModificare && (
+                        <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => openEdit(ch)}
+                          aria-label={`Modifica ${ch.nome}`}>
+                          <Pencil className="h-3.5 w-3.5" />
+                        </Button>
+                      )}
                     </TableCell>
                   </TableRow>
                 ))}

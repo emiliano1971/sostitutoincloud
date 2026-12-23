@@ -3,6 +3,7 @@ package it.gavia.sostitutoincloud.config;
 import lombok.extern.log4j.Log4j2;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpMethod;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.config.annotation.authentication.configuration.AuthenticationConfiguration;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
@@ -77,6 +78,12 @@ public class SecurityConfig {
                 // quindi non basta essere autenticati come fa la regola generica sotto —
                 // un owner_user non deve poterli invocare.
                 .requestMatchers("/api/test/**").hasAnyRole("TENANT_ADMIN", "SUPER_ADMIN")
+                // Canali OTA: anagrafica GLOBALE (canale_ota non ha fk_tenant_id), condivisa da
+                // tutti i tenant. Lettura per ogni utente autenticato (menu di prenotazioni e
+                // contratti); creazione, modifica e cambio stato solo SUPER_ADMIN, altrimenti un
+                // tenant cambierebbe le regole di import di tutti gli altri.
+                .requestMatchers(HttpMethod.GET, "/api/canali-ota", "/api/canali-ota/**").authenticated()
+                .requestMatchers("/api/canali-ota", "/api/canali-ota/**").hasRole("SUPER_ADMIN")
                 .requestMatchers("/api/**").authenticated()
                 .anyRequest().permitAll()
             )

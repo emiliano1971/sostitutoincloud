@@ -112,6 +112,7 @@ function AppRoutes() {
         <Route path="tenants/new" element={<TenantCreate />} />
         <Route path="tenants/:id" element={<TenantDetail />} />
         <Route path="audit" element={<AuditLog />} />
+        <Route path="ota" element={<OTARegistry />} />
       </Route>
 
       {/* Tenant Admin / PM */}
